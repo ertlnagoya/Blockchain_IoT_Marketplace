@@ -1,0 +1,92 @@
+[
+  {
+    "image_id": "obs_0001",
+    "time_offset_sec": 0.0,
+    "description": "An empty hallway with a wooden bench and a small table. A pair of scissors lies on the table."
+  },
+  {
+    "image_id": "obs_0002",
+    "time_offset_sec": 2.0,
+    "description": "A person carrying a brown paper bag walks into the hallway."
+  },
+  {
+    "image_id": "obs_0003",
+    "time_offset_sec": 4.0,
+    "description": "A person stands next to the wooden bench, holding a brown paper bag."
+  },
+  {
+    "image_id": "obs_0004",
+    "time_offset_sec": 6.0,
+    "description": "A person is bending over the bench. A brown paper bag is on the bench."
+  },
+  {
+    "image_id": "obs_0005",
+    "time_offset_sec": 8.0,
+    "description": "A person walks away from the bench toward the exit. A brown paper bag is on the bench."
+  },
+  {
+    "image_id": "obs_0006",
+    "time_offset_sec": 10.0,
+    "description": "An empty hallway with a wooden bench. A brown paper bag is on the bench."
+  },
+  {
+    "image_id": "obs_0007",
+    "time_offset_sec": 12.0,
+    "description": "A hallway with a bench and a paper bag on it. No people are visible."
+  },
+  {
+    "image_id": "obs_0008",
+    "time_offset_sec": 14.0,
+    "description": "A person holding a closed black umbrella enters the hallway."
+  },
+  {
+    "image_id": "obs_0009",
+    "time_offset_sec": 16.0,
+    "description": "A person leans a black umbrella against the wall near the table."
+  },
+  {
+    "image_id": "obs_0010",
+    "time_offset_sec": 18.0,
+    "description": "A person is looking at a phone. A black umbrella is leaning against the wall."
+  },
+  {
+    "image_id": "obs_0011",
+    "time_offset_sec": 20.0,
+    "description": "A person picks up a black umbrella from the wall."
+  },
+  {
+    "image_id": "obs_0012",
+    "time_offset_sec": 22.0,
+    "description": "A person carrying a black umbrella walks toward the exit."
+  },
+  {
+    "image_id": "obs_0013",
+    "time_offset_sec": 24.0,
+    "description": "An empty hallway with a bench and a brown paper bag on it."
+  },
+  {
+    "image_id": "obs_0014",
+    "time_offset_sec": 26.0,
+    "description": "A person in a blue jacket walks through the hallway, holding a blue towel."
+  },
+  {
+    "image_id": "obs_0015",
+    "time_offset_sec": 28.0,
+    "description": "A person in a blue jacket picks up a blue towel from the floor."
+  },
+  {
+    "image_id": "obs_0016",
+    "time_offset_sec": 30.0,
+    "description": "A person in a blue jacket walks toward the exit. A blue cloth is on the floor."
+  },
+  {
+    "image_id": "obs_0017",
+    "time_offset_sec": 32.0,
+    "description": "An empty hallway. A blue cloth lies on the floor near the bench, and a paper bag is on the bench."
+  },
+  {
+    "image_id": "obs_0018",
+    "time_offset_sec": 34.0,
+    "description": "A hallway with a wooden bench. A paper bag is on the bench and a blue cloth is on the floor."
+  }
+]

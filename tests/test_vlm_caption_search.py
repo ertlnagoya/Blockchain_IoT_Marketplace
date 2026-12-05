@@ -1,0 +1,112 @@
+"""vlm_caption_search hands-on: records are built from ingested rows, the
+sample record and answer key agree, and the mechanical checks catch
+wrong IDs, times and order."""
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1] / "examples" / "hands_on" / "vlm_caption_search"
+
+
+def _load(name: str):
+    spec = importlib.util.spec_from_file_location(name, ROOT / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+answer = _load("answer_program")
+RECORDS = answer.load_records(ROOT / "fixtures" / "records_sample.json")
+KEY = json.loads((ROOT / "fixtures" / "ground_truth_sample.json").read_text())
+
+
+def test_sample_records_are_consistent_with_the_answer_key():
+    ids = {r["image_id"] for r in RECORDS}
+    for q in KEY["single_image"].values():
+        assert set(q["expected_ids"]) <= ids
+    for event in KEY["events"]:
+        for k in ("put_down", "left_behind_from", "picked_up"):
+            assert event[k] is None or event[k] in ids
+    times = [r["time_offset_sec"] for r in RECORDS]
+    assert times == sorted(times)
+
+
+def test_records_from_ingest_pairs_uploads_with_latest_row():
+    uploads = [
+        {"url": "http://publisher/media/aaa.jpg?sig=1", "file": "frame_001.jpg"},
+        {"url": "http://publisher/media/bbb.jpg?sig=2", "file": "frame_002.jpg"},
+    ]
+    rows = [
+        {"image_url": "http://publisher/media/aaa.jpg?sig=x", "description_full": "old"},
+        {"image_url": "http://publisher/media/bbb.jpg", "description_full": " a bag "},
+        {"image_url": "http://publisher/media/aaa.jpg", "description_full": "new"},
+        {"dataset_id": "no image"},
+    ]
+    records = answer.records_from_ingest(rows, uploads, 0.5)
+    assert records == [
+        {"image_id": "obs_0001", "time_offset_sec": 0.0, "description": "new"},
+        {"image_id": "obs_0002", "time_offset_sec": 0.5, "description": "a bag"},
+    ]
+
+
+def test_records_from_ingest_stops_when_caption_is_missing():
+    uploads = [{"url": "http://publisher/media/aaa.jpg", "file": "frame_001.jpg"}]
+    with pytest.raises(SystemExit):
+        answer.records_from_ingest([{"image_url": "http://publisher/media/aaa.jpg"}], uploads, 1.0)
+
+
+def test_chat_request_carries_schema_and_records():
+    user = answer.build_user_message("Q", RECORDS[:2])
+    req = answer.build_chat_request("m", "sys", user, answer.SEARCH_SCHEMA, 8192, 256)
+    assert req["format"] == answer.SEARCH_SCHEMA
+    assert req["stream"] is False and req["options"]["temperature"] == 0
+    assert '"image_id":"obs_0001"' in req["messages"][1]["content"]
+    assert "S1" in answer.EVENTS_RULES and "S2" in answer.EVENTS_RULES
+    assert answer.EVENTS_RULES["S1"] in answer.events_system("S1")
+
+
+def test_check_search():
+    assert answer.check_search(RECORDS, {"matched_ids": ["obs_0001"], "reason": "scissors"}) == []
+    problems = answer.check_search(RECORDS, {"matched_ids": ["obs_9999", "obs_0001", "obs_0001"], "reason": ""})
+    assert len(problems) == 3
+
+
+def _event(*evidence):
+    return {
+        "summary": "s", "reason": "r", "unconfirmed": [],
+        "evidence": [{"image_id": i, "time_offset_sec": t, "observation": "o"} for i, t in evidence],
+    }
+
+
+def test_check_events_catches_wrong_id_time_and_order():
+    good = {"included_events": [_event(("obs_0004", 6.0), ("obs_0005", 8.0))],
+            "excluded_events": [], "limitations": []}
+    assert answer.check_events(RECORDS, good) == []
+    bad = {"included_events": [_event(("obs_0005", 8.0), ("obs_0004", 6.0)),
+                               _event(("obs_0042", 1.0), ("obs_0006", 9.5))],
+           "excluded_events": [], "limitations": []}
+    problems = answer.check_events(RECORDS, bad)
+    assert any("time order" in p for p in problems)
+    assert any("not in the record" in p for p in problems)
+    assert any("does not match" in p for p in problems)
+
+
+def test_score_events():
+    result = answer.score_events(
+        {"included_events": [_event(("obs_0004", 6.0))],
+         "excluded_events": [_event(("obs_0009", 16.0), ("obs_0011", 20.0))]},
+        KEY,
+    )
+    assert result == {"E1": "included", "E2": "excluded", "E3": "missing"}
+
+
+def test_problem_program_todos_raise():
+    problem = _load("problem_program")
+    with pytest.raises(NotImplementedError):
+        problem.build_search_schema()
+    with pytest.raises(NotImplementedError):
+        problem.check_events(RECORDS, {})
