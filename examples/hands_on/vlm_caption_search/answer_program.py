@@ -194,12 +194,18 @@ def records_from_ingest(
     uploads: list[dict],
     interval_sec: float,
     field: str = "description_full",
+    missing: list[dict] | None = None,
 ) -> list[dict]:
     """Pair each uploaded image with the latest ingested row for it.
 
     ``uploads`` is the list of /media/upload responses in the order the
     images were taken. The publisher dedupes uploads on sha256, so the
     same file always maps to the same image_url.
+
+    An image without a caption stops the build, unless a ``missing`` list
+    is given: then the upload is appended to it and skipped. image_id and
+    time_offset_sec follow the position of the image, so a skipped image
+    leaves a gap instead of shifting the later ones.
     """
     by_sha: dict[str, dict] = {}
     for row in rows:
@@ -210,6 +216,9 @@ def records_from_ingest(
     for index, upload in enumerate(uploads):
         row = by_sha.get(media_sha(upload["url"]))
         if row is None:
+            if missing is not None:
+                missing.append(upload)
+                continue
             raise SystemExit(
                 f"no ingested row with {field} for {upload.get('file', upload['url'])}: "
                 "check that the publisher runs with VLM_BACKEND=ollama and "
@@ -435,12 +444,29 @@ def cmd_build(args: argparse.Namespace) -> None:
         upload["file"] = image.name
         uploads.append(upload)
         print(f"[build] {n}/{len(images)} {image.name} ({time.perf_counter() - start:.1f} s)")
-    rows = get_json(args.base_url.rstrip("/") + "/platform/ingest")
-    records = records_from_ingest(rows, uploads, args.interval_sec, args.field)
+    ingest_url = args.base_url.rstrip("/") + "/platform/ingest"
+    for attempt in range(args.retries + 1):
+        missing: list[dict] = []
+        records = records_from_ingest(get_json(ingest_url), uploads, args.interval_sec, args.field, missing)
+        if not missing or args.skip_publish or attempt == args.retries:
+            break
+        # The VLM sometimes returns an empty caption; publish those images again.
+        for upload in missing:
+            start = time.perf_counter()
+            publish_image(args.base_url, args.images / upload["file"], args.purpose)
+            print(f"[build] retry {upload['file']} ({time.perf_counter() - start:.1f} s)")
+    if not records:
+        raise SystemExit(
+            f"no ingested row with {args.field}: check that the publisher runs with "
+            "VLM_BACKEND=ollama and PLATFORM_INGEST_READ_ENABLED=true"
+        )
+    for upload in missing:
+        print(f"[build] warning: no {args.field} for {upload['file']}; it is left out of the record")
     args.out.write_text(json.dumps(records, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     mapping = [
-        {"image_id": r["image_id"], "file": u["file"], "image_url": u["url"]}
-        for r, u in zip(records, uploads)
+        {"image_id": f"obs_{n:04d}", "file": u["file"], "image_url": u["url"]}
+        for n, u in enumerate(uploads, 1)
+        if u not in missing
     ]
     map_path = args.out.with_name(args.out.stem + "_files.json")
     map_path.write_text(json.dumps(mapping, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -524,6 +550,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--interval-sec", type=float, default=2.0, help="seconds between frames")
     p.add_argument("--field", default="description_full", choices=["description_full", "description_summary"])
     p.add_argument("--purpose", default="community_cleaning")
+    p.add_argument("--retries", type=int, default=0,
+                   help="publish an image again this many times when its caption is empty "
+                        "(moondream tends to fail again on the same image)")
     p.add_argument("--skip-publish", action="store_true",
                    help="images were published before: only read /platform/ingest again")
     p.add_argument("--out", type=Path, default=Path("records.json"))

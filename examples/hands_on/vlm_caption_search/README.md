@@ -75,6 +75,12 @@ python3 answer_program.py build --images frames --interval-sec 2 --out records.j
 python3 answer_program.py events --records records.json --system S2 --question U1
 ```
 
+`moondream` sometimes returns an empty caption for an image (the row
+then carries `processing_warnings: ["vlm_unavailable"]`), and it tends to
+do so again for the same image. `build` leaves such images out with a
+warning and keeps the numbering, so `obs_0002` stays missing rather than
+shifting the later IDs. `--retries N` publishes them again N times.
+
 Only photograph yourself or people who agreed to it. `build` publishes
 each image once; to rebuild `records.json` from rows already in the
 publisher (for example with `--field description_summary`), add

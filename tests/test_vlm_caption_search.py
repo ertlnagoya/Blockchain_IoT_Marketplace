@@ -59,6 +59,23 @@ def test_records_from_ingest_stops_when_caption_is_missing():
         answer.records_from_ingest([{"image_url": "http://publisher/media/aaa.jpg"}], uploads, 1.0)
 
 
+def test_records_from_ingest_skips_missing_captions_without_shifting_ids():
+    uploads = [
+        {"url": "http://publisher/media/aaa.jpg", "file": "frame_001.jpg"},
+        {"url": "http://publisher/media/bbb.jpg", "file": "frame_002.jpg"},
+        {"url": "http://publisher/media/ccc.jpg", "file": "frame_003.jpg"},
+    ]
+    rows = [
+        {"image_url": "http://publisher/media/aaa.jpg", "description_full": "a"},
+        {"image_url": "http://publisher/media/bbb.jpg", "description_full": ""},
+        {"image_url": "http://publisher/media/ccc.jpg", "description_full": "c"},
+    ]
+    missing: list = []
+    records = answer.records_from_ingest(rows, uploads, 2.0, missing=missing)
+    assert [(r["image_id"], r["time_offset_sec"]) for r in records] == [("obs_0001", 0.0), ("obs_0003", 4.0)]
+    assert missing == [uploads[1]]
+
+
 def test_chat_request_carries_schema_and_records():
     user = answer.build_user_message("Q", RECORDS[:2])
     req = answer.build_chat_request("m", "sys", user, answer.SEARCH_SCHEMA, 8192, 256)
