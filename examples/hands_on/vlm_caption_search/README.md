@@ -39,11 +39,12 @@ several observations.
 | Sub-command | What it does |
 |---|---|
 | `capture` | take `--count` webcam frames every `--interval-sec` seconds into `--out-dir` (needs OpenCV: `pip install "opencv-python<5"` in the venv) |
-| `build` | publish each image, read `/platform/ingest`, write `records.json` and `records_files.json` (image_id → file) |
+| `build` | publish each image, read `/platform/ingest`, write `records.json`, `records_files.json` (image_id → file) and `records_media.json` (every media file the publisher stored for the images) |
 | `search` | single-image search; the answer is `{"matched_ids": [...], "reason": "..."}` |
 | `events` | event search; `--system S1` or `S2`, `--question U1`, `U2` or your own text |
 | `check` | mechanical check of a saved answer |
 | `score` | compare a saved event answer with `ground_truth_sample.json` |
+| `cleanup` | delete the images and the publisher's copies of them (such as the face-blurred image) from the publisher's media store |
 
 ## 1. Run with the sample record (no publisher needed)
 
@@ -81,7 +82,15 @@ do so again for the same image. `build` leaves such images out with a
 warning and keeps the numbering, so `obs_0002` stays missing rather than
 shifting the later IDs. `--retries N` publishes them again N times.
 
-Only photograph yourself or people who agreed to it. `build` publishes
+Only photograph yourself or people who agreed to it. When you are done,
+delete the images from the publisher too, **before** stopping it
+(`docker compose down` keeps the `publisher_data` volume, and the
+publisher stores a face-blurred copy of each image under another name):
+
+```bash
+python3 answer_program.py cleanup --images frames --media records_media.json
+rm -rf frames records.json records_files.json records_media.json results
+``` `build` publishes
 each image once; to rebuild `records.json` from rows already in the
 publisher (for example with `--field description_summary`), add
 `--skip-publish`.

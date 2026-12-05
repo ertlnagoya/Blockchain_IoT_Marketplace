@@ -135,3 +135,14 @@ def test_score_counts_picked_up_and_reports_merged_events():
               "excluded_events": [_event(("obs_0011", 20.0))]}
     assert answer.score_events(result, KEY) == {"E1": "included", "E2": "excluded", "E3": "included"}
     assert answer.merged_events(result, KEY) == [("included_events[1]", ["E1", "E3"])]
+
+
+def test_media_names_for_includes_derived_copies():
+    a, b, r, other = "a" * 64, "b" * 64, "c" * 64, "d" * 64
+    uploads = [{"url": f"http://publisher/media/{a}.jpg?sig=1"}, {"url": f"http://publisher/media/{b}.jpg"}]
+    rows = [
+        {"image_url": f"http://publisher/media/{a}.jpg", "image_url_redacted": f"http://publisher/media/{r}.jpg",
+         "description_full": "x"},
+        {"image_url": f"http://publisher/media/{other}.jpg", "image_url_redacted": f"http://publisher/media/{'e' * 64}.jpg"},
+    ]
+    assert answer.media_names_for(rows, uploads) == sorted([a, b, r])

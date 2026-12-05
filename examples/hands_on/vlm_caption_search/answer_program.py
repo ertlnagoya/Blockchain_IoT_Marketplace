@@ -23,13 +23,19 @@ Sub-commands (see README.md for the walkthrough):
             match the IDs, is the evidence in time order). A well-formed
             answer is not necessarily a correct one.
   score   : compare an answer with an answer key (sample records only).
+  cleanup : delete the published images, and the copies the publisher
+            made of them (such as the face-blurred image), from the
+            publisher's media store. Run it before stopping the publisher.
 
 Only the standard library is needed, except for ``capture`` (OpenCV).
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import re
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -187,6 +193,25 @@ def load_records(path: Path) -> list[dict]:
 def media_sha(image_url: str) -> str:
     """/media/<sha256>.jpg?... -> <sha256>."""
     return image_url.split("?", 1)[0].rsplit("/", 1)[-1].split(".", 1)[0]
+
+
+def media_names_for(rows: list[dict], uploads: list[dict]) -> list[str]:
+    """Every /media/ file the publisher stored for the uploaded images.
+
+    Besides the image itself, the publisher may store derived copies (for
+    example the face-blurred image in ``image_url_redacted``) under other
+    names. They are found through the ingested rows of the images.
+    """
+    shas = {media_sha(u["url"]) for u in uploads}
+    names = set(shas)
+    for row in rows:
+        url = row.get("image_url")
+        if not url or media_sha(url) not in shas:
+            continue
+        for value in row.values():
+            if isinstance(value, str) and "/media/" in value:
+                names.add(media_sha(value))
+    return sorted(names)
 
 
 def records_from_ingest(
@@ -457,7 +482,8 @@ def cmd_build(args: argparse.Namespace) -> None:
     ingest_url = args.base_url.rstrip("/") + "/platform/ingest"
     for attempt in range(args.retries + 1):
         missing: list[dict] = []
-        records = records_from_ingest(get_json(ingest_url), uploads, args.interval_sec, args.field, missing)
+        rows = get_json(ingest_url)
+        records = records_from_ingest(rows, uploads, args.interval_sec, args.field, missing)
         if not missing or args.skip_publish or attempt == args.retries:
             break
         # The VLM sometimes returns an empty caption; publish those images again.
@@ -465,6 +491,11 @@ def cmd_build(args: argparse.Namespace) -> None:
             start = time.perf_counter()
             publish_image(args.base_url, args.images / upload["file"], args.purpose)
             print(f"[build] retry {upload['file']} ({time.perf_counter() - start:.1f} s)")
+    # Written first, so that cleanup can find every stored file even when
+    # the build stops below.
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    media_path = args.out.with_name(args.out.stem + "_media.json")
+    media_path.write_text(json.dumps(media_names_for(rows, uploads), indent=2) + "\n", encoding="utf-8")
     if not records:
         raise SystemExit(
             f"no ingested row with {args.field}: check that the publisher runs with "
@@ -480,7 +511,45 @@ def cmd_build(args: argparse.Namespace) -> None:
     ]
     map_path = args.out.with_name(args.out.stem + "_files.json")
     map_path.write_text(json.dumps(mapping, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"[build] wrote {args.out} ({len(records)} records) and {map_path}")
+    print(f"[build] wrote {args.out} ({len(records)} records), {map_path} and {media_path}")
+
+
+SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
+CLEANUP_SCRIPT = (
+    'cd "$MEDIA_STORE_PATH" || exit 1; n=0; '
+    'for s in "$@"; do for f in "$s".* ".c2pa/$s.json"; do '
+    'if [ -e "$f" ]; then rm -f "$f"; n=$((n+1)); fi; done; done; echo "$n"'
+)
+
+
+def cmd_cleanup(args: argparse.Namespace) -> None:
+    """Delete the images (and their derived copies) from the publisher."""
+    names: set[str] = set()
+    if args.images.is_dir():
+        for image in args.images.iterdir():
+            if image.suffix.lower() in IMAGE_SUFFIXES:
+                names.add(hashlib.sha256(image.read_bytes()).hexdigest())
+    if args.media.is_file():
+        names.update(json.loads(args.media.read_text(encoding="utf-8")))
+    if not names:
+        raise SystemExit(f"nothing to delete: no images in {args.images} and no {args.media}")
+    try:
+        rows = get_json(args.base_url.rstrip("/") + "/platform/ingest")
+        names.update(media_names_for(rows, [{"url": f"/media/{n}.jpg"} for n in names]))
+    except Exception:  # noqa: BLE001 - the publisher may already be stopped
+        pass
+    names = {n for n in names if SHA256_HEX.match(n)}
+    result = subprocess.run(
+        ["docker", "exec", args.container, "sh", "-c", CLEANUP_SCRIPT, "sh", *sorted(names)],
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        raise SystemExit(
+            f"could not delete from {args.container} ({result.stderr.strip()}): start the publisher "
+            "again (docker compose -f infra/docker-compose.yml --profile vlm up -d publisher) and retry"
+        )
+    print(f"[cleanup] deleted {result.stdout.strip()} files from {args.container} "
+          f"({len(names)} media names checked)")
 
 
 def _save(path: Path | None, payload: dict) -> None:
@@ -567,6 +636,14 @@ def build_parser() -> argparse.ArgumentParser:
                    help="images were published before: only read /platform/ingest again")
     p.add_argument("--out", type=Path, default=Path("records.json"))
     p.set_defaults(func=cmd_build)
+
+    p = sub.add_parser("cleanup", help="delete the published images from the publisher")
+    p.add_argument("--base-url", default="http://localhost:8080")
+    p.add_argument("--images", type=Path, default=Path("frames"))
+    p.add_argument("--media", type=Path, default=Path("records_media.json"),
+                   help="written by build: every media file stored for the images")
+    p.add_argument("--container", default="iw3ip-publisher")
+    p.set_defaults(func=cmd_cleanup)
 
     for name, func, help_text in (
         ("search", cmd_search, "single-image search"),
