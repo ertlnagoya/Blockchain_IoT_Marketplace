@@ -409,7 +409,14 @@ def score_events(answer: dict, key: dict) -> dict:
 
 
 def cmd_capture(args: argparse.Namespace) -> None:
-    import cv2  # only this sub-command needs OpenCV
+    try:
+        import cv2  # only this sub-command needs OpenCV
+    except ImportError:
+        raise SystemExit(
+            "capture needs OpenCV: activate the venv of the local VLM hands-on "
+            "(source ~/program/Blockchain_IoT_Marketplace/.venv/bin/activate) and run "
+            'pip install "opencv-python<5"'
+        ) from None
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     cap = cv2.VideoCapture(args.camera)
@@ -417,7 +424,10 @@ def cmd_capture(args: argparse.Namespace) -> None:
         for i in range(args.count):
             ok, frame = cap.read()
             if not ok:
-                raise SystemExit("could not read from the camera (check the index)")
+                raise SystemExit(
+                    f"could not read from camera {args.camera}: try another --camera index, "
+                    "and on macOS allow the terminal app to use the camera"
+                )
             path = args.out_dir / f"frame_{i + 1:03d}.jpg"
             cv2.imwrite(str(path), frame)
             print(f"[capture] {path}")

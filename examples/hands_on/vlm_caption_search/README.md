@@ -38,7 +38,7 @@ several observations.
 
 | Sub-command | What it does |
 |---|---|
-| `capture` | take `--count` webcam frames every `--interval-sec` seconds into `--out-dir` (needs OpenCV) |
+| `capture` | take `--count` webcam frames every `--interval-sec` seconds into `--out-dir` (needs OpenCV: `pip install "opencv-python<5"` in the venv) |
 | `build` | publish each image, read `/platform/ingest`, write `records.json` and `records_files.json` (image_id → file) |
 | `search` | single-image search; the answer is `{"matched_ids": [...], "reason": "..."}` |
 | `events` | event search; `--system S1` or `S2`, `--question U1`, `U2` or your own text |
