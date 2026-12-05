@@ -87,10 +87,26 @@ _PROMPTS_SHORT = {
     ),
 }
 
+# moondream keeps the short full prompt but needs a plainer summary
+# prompt. Real-device finding (2026-11, M1 exercise report, 92 frames
+# with a person in them): the _PROMPTS_SHORT summary made moondream
+# return HTTP 200 / done=true with response="" for some frames, which
+# surfaced as `vlm_unavailable`. The full prompt still answered for the
+# same frames. This one-sentence prompt produced a non-empty summary
+# for all 92 frames. It still steers towards generic terms, but it is
+# less strict than the long default, so check the summary for names.
+_PROMPTS_MOONDREAM = {
+    "full": _PROMPTS_SHORT["full"],
+    "summary": (
+        "Describe this image in one sentence. "
+        "Use generic terms for people and places."
+    ),
+}
+
 # Per-backend prompt selection. Match by case-insensitive prefix on
 # the model name. Order matters: more-specific prefixes first.
 _PROMPT_TABLE = (
-    ("moondream", _PROMPTS_SHORT),
+    ("moondream", _PROMPTS_MOONDREAM),
     ("bakllava",  _PROMPTS_SHORT),  # roughly the same scale as moondream
     ("llava",     _PROMPTS_DEFAULT),
 )
@@ -280,7 +296,8 @@ class VLMClient:
         logger.info(
             "vlm_describe_start backend=ollama model=%s url=%s bytes_b64=%d prompt_set=%s",
             self.model, image_url, len(image_b64),
-            "short" if prompts is _PROMPTS_SHORT else "default",
+            "moondream" if prompts is _PROMPTS_MOONDREAM
+            else "short" if prompts is _PROMPTS_SHORT else "default",
         )
         full = _ollama_generate(
             api_url=self.api_url,
