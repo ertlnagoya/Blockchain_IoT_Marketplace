@@ -1,0 +1,57 @@
+{
+  "_note": "Answer key for records_sample.json (a made-up scenario written for this exercise; no real images). Not sent to the LLM.",
+  "single_image": {
+    "scissors": {
+      "question_ja": "はさみが写っていると説明されている画像の ID をすべて返してください。",
+      "expected_ids": [
+        "obs_0001"
+      ]
+    },
+    "umbrella": {
+      "question_ja": "傘が写っていると説明されている画像の ID をすべて返してください。",
+      "expected_ids": [
+        "obs_0008",
+        "obs_0009",
+        "obs_0010",
+        "obs_0011",
+        "obs_0012"
+      ]
+    },
+    "dog": {
+      "question_ja": "犬が写っていると説明されている画像の ID をすべて返してください。",
+      "expected_ids": []
+    }
+  },
+  "events": [
+    {
+      "id": "E1",
+      "object": "brown paper bag",
+      "put_down": "obs_0004",
+      "left_behind_from": "obs_0005",
+      "picked_up": null,
+      "U1": "included",
+      "U2": "included",
+      "note": "Placed on the bench and left behind until the end of the record."
+    },
+    {
+      "id": "E2",
+      "object": "black umbrella",
+      "put_down": "obs_0009",
+      "left_behind_from": null,
+      "picked_up": "obs_0011",
+      "U1": "not_included",
+      "U2": "excluded",
+      "note": "Leaned against the wall but picked up again before the person left."
+    },
+    {
+      "id": "E3",
+      "object": "blue towel / blue cloth",
+      "put_down": "obs_0015",
+      "left_behind_from": "obs_0016",
+      "picked_up": null,
+      "U1": "included",
+      "U2": "included",
+      "note": "The caption of obs_0015 says 'picks up', but the cloth is on the floor afterwards: the caption got the direction of the motion wrong. Only the later states show that it was dropped."
+    }
+  ]
+}
