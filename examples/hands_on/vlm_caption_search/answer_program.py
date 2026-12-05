@@ -356,19 +356,35 @@ def check_events(records: list[dict], answer: dict) -> list[str]:
     return problems
 
 
+def _anchors(kev: dict) -> set[str]:
+    return {kev["put_down"], kev["left_behind_from"], kev["picked_up"]} - {None}
+
+
+def cited(event: dict) -> set[str]:
+    return {ev.get("image_id") for ev in event.get("evidence", [])}
+
+
+def merged_events(answer: dict, key: dict) -> list[tuple[str, list[str]]]:
+    """Answered events whose evidence covers more than one key event."""
+    merged = []
+    for group in ("included_events", "excluded_events"):
+        for n, event in enumerate(answer.get(group, []), 1):
+            hits = [k["id"] for k in key["events"] if _anchors(k) & cited(event)]
+            if len(hits) > 1:
+                merged.append((f"{group}[{n}]", hits))
+    return merged
+
+
 def score_events(answer: dict, key: dict) -> dict:
     """Match answered events to the answer key by cited image IDs.
 
     An answered event counts as a hit on a key event when its evidence
-    cites the observation where the object was put down or left behind.
-    This is a rough helper for the sample record only.
+    cites the observation where the object was put down, left behind or
+    picked up again. This is a rough helper for the sample record only.
     """
-    def cited(event: dict) -> set[str]:
-        return {ev.get("image_id") for ev in event.get("evidence", [])}
-
     result = {}
     for kev in key["events"]:
-        anchors = {kev["put_down"], kev["left_behind_from"]} - {None}
+        anchors = _anchors(kev)
         where = "missing"
         for group in ("included_events", "excluded_events"):
             if any(anchors & cited(e) for e in answer.get(group, [])):
@@ -487,6 +503,8 @@ def cmd_score(args: argparse.Namespace) -> None:
         kev = next(e for e in key["events"] if e["id"] == event_id)
         print(f"[score] {event_id} ({kev['object']}): answered as {where}; "
               f"expected U1={kev['U1']} U2={kev['U2']}")
+    for where, hits in merged_events(answer, key):
+        print(f"[score] note: {where} covers {', '.join(hits)} as one event")
 
 
 def build_parser() -> argparse.ArgumentParser:

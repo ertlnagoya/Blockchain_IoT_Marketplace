@@ -110,3 +110,11 @@ def test_problem_program_todos_raise():
         problem.build_search_schema()
     with pytest.raises(NotImplementedError):
         problem.check_events(RECORDS, {})
+
+
+
+def test_score_counts_picked_up_and_reports_merged_events():
+    result = {"included_events": [_event(("obs_0004", 6.0), ("obs_0016", 30.0))],
+              "excluded_events": [_event(("obs_0011", 20.0))]}
+    assert answer.score_events(result, KEY) == {"E1": "included", "E2": "excluded", "E3": "included"}
+    assert answer.merged_events(result, KEY) == [("included_events[1]", ["E1", "E3"])]

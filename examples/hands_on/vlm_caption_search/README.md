@@ -59,8 +59,8 @@ python3 answer_program.py check --result results/u1_s2.json
 python3 answer_program.py score --result results/u1_s2.json
 ```
 
-On a CPU-only PC, one event question over the 18 sample captions takes a
-few minutes. A record of 150 observations took 4 to 8 minutes per
+On a CPU-only PC, one event question over the 18 sample captions took
+4.5 to 8 minutes in a trial (a `search` question, 20 to 75 s). A record of 150 observations took 4 to 8 minutes per
 question in a trial, so keep your own record to about 20 images.
 
 ## 2. Build a record from your own images
