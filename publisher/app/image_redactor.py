@@ -114,15 +114,20 @@ def _opencv_blur_faces(
 
     try:
         faces = get_face_detector(detector, model_path).detect(img)
+        logger.info(
+            "opencv_blur_faces detector=%s detected=%d shape=%s",
+            detector, len(faces), img.shape,
+        )
+        for (x, y, w, h, _score) in faces:
+            roi = img[y : y + h, x : x + w]
+            img[y : y + h, x : x + w] = blur_region(roi, _BLUR_MIN_KSIZE)
     except FaceDetectorError as exc:
         raise RedactionError(str(exc)) from exc
-    logger.info(
-        "opencv_blur_faces detector=%s detected=%d shape=%s",
-        detector, len(faces), img.shape,
-    )
-    for (x, y, w, h, _score) in faces:
-        roi = img[y : y + h, x : x + w]
-        img[y : y + h, x : x + w] = blur_region(roi, _BLUR_MIN_KSIZE)
+    except Exception as exc:  # noqa: BLE001 - any OpenCV failure must not fail the publish
+        # The pipeline catches only RedactionError and then publishes the
+        # row with processing_warnings=["redaction_unavailable"]; anything
+        # else would turn /simulate/publish into an HTTP 500.
+        raise RedactionError(f"face blur failed: {exc!r}") from exc
 
     # Re-encode with the original extension. JPEG quality 90 keeps
     # the file small without obvious artefacts.
