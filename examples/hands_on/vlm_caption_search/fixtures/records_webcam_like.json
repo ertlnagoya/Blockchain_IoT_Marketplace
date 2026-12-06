@@ -1,0 +1,42 @@
+[
+  {
+    "image_id": "obs_0001",
+    "time_offset_sec": 0.0,
+    "description": "The image shows a wooden desk with an open laptop. A white mug stands on the left side of the desk. Two hands rest on the keyboard."
+  },
+  {
+    "image_id": "obs_0003",
+    "time_offset_sec": 4.0,
+    "description": "A person is typing on a laptop keyboard. A white mug is on the left of the desk."
+  },
+  {
+    "image_id": "obs_0004",
+    "time_offset_sec": 6.0,
+    "description": "The image shows a desk with a laptop computer and a cup. A hand is near the keyboard."
+  },
+  {
+    "image_id": "obs_0006",
+    "time_offset_sec": 10.0,
+    "description": "A laptop is open on a wooden table. A white cup is next to it."
+  },
+  {
+    "image_id": "obs_0008",
+    "time_offset_sec": 14.0,
+    "description": "A hand reaches toward the middle of the desk. A laptop and a mug are on the desk."
+  },
+  {
+    "image_id": "obs_0009",
+    "time_offset_sec": 16.0,
+    "description": "A hand is holding a white iPod in the middle of the desk. There is also a laptop and a mug."
+  },
+  {
+    "image_id": "obs_0010",
+    "time_offset_sec": 18.0,
+    "description": "A white computer mouse and a remote control are on the wooden desk in front of a laptop. A white mug is on the left."
+  },
+  {
+    "image_id": "obs_0012",
+    "time_offset_sec": 22.0,
+    "description": "A small white box sits in the middle of the desk. A laptop is behind it and a cup is on the left."
+  }
+]

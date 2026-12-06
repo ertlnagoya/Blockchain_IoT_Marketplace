@@ -1,0 +1,15 @@
+{
+  "_note": "Answer key for records_webcam_like.json and records_webcam_like_attr.json. A made-up record written for this exercise, modelled on a webcam trial with moondream: twelve frames 2 s apart, four captions empty (obs_0002, 0005, 0007, 0011 are missing), and one small white case named differently in each caption. The 'objects' of the _attr file are written by hand in the form the attributes sub-command produces; they are not the output of a real run. Not sent to the LLM.",
+  "events": [
+    {
+      "id": "E1",
+      "object": "small white case (iPod / mouse / box in the captions)",
+      "put_down": "obs_0009",
+      "left_behind_from": "obs_0010",
+      "picked_up": null,
+      "U1": "included",
+      "U2": "included",
+      "note": "A hand puts the case in the middle of the desk and leaves. The captions call it an iPod, a mouse and a box. The white mug on the left stays all the time and is not an event."
+    }
+  ]
+}

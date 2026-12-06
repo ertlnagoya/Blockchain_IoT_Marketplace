@@ -19,6 +19,12 @@ several observations.
   have no camera or little time.
 - `fixtures/ground_truth_sample.json` — answer key for the sample
   record (not sent to the LLM)
+- `fixtures/records_webcam_like.json` — 8 made-up captions modelled on a
+  webcam trial with `moondream`: one small white case is called an
+  "iPod", a "mouse" and a "box" in turn (used in section 4)
+- `fixtures/records_webcam_like_attr.json` — the same record with
+  hand-written `objects`, in the form `attributes` writes them
+- `fixtures/ground_truth_webcam_like.json` — answer key for both
 - `fixtures/consent_caption_search.json` — consent used by `build`
 
 ## 0. Big picture
@@ -41,7 +47,8 @@ several observations.
 | `capture` | take `--count` webcam frames every `--interval-sec` seconds into `--out-dir` (needs OpenCV: `pip install "opencv-python<5"` in the venv) |
 | `build` | publish each image, read `/platform/ingest`, write `records.json`, `records_files.json` (image_id → file) and `records_media.json` (every media file the publisher stored for the images) |
 | `search` | single-image search; the answer is `{"matched_ids": [...], "reason": "..."}` |
-| `events` | event search; `--system S1` or `S2`, `--question U1`, `U2` or your own text |
+| `events` | event search; `--system S1`, `S2` or `S3`, `--question U1`, `U2` or your own text |
+| `attributes` | (section 4) ask a vision LLM for the category, colour, size and place of the objects in each image and write `records_attr.json` |
 | `check` | mechanical check of a saved answer |
 | `score` | compare a saved event answer with `ground_truth_sample.json` |
 | `cleanup` | delete the images and the publisher's copies of them (such as the face-blurred image) from the publisher's media store |
@@ -61,7 +68,9 @@ python3 answer_program.py score --result results/u1_s2.json
 ```
 
 On a CPU-only PC, one event question over the 18 sample captions took
-4.5 to 8 minutes in a trial (a `search` question, 20 to 75 s). A record of 150 observations took 4 to 8 minutes per
+2 to 4.5 minutes on an idle Apple M3 and 4.5 to 8 minutes on a busy one
+(a `search` question, 20 to 75 s; three searches and three event questions kept the LLM
+busy for about 12 minutes in total on the idle PC). A record of 150 observations took 4 to 8 minutes per
 question in a trial, so keep your own record to about 20 images.
 
 ## 2. Build a record from your own images
@@ -76,9 +85,11 @@ python3 answer_program.py build --images frames --interval-sec 2 --out records.j
 python3 answer_program.py events --records records.json --system S2 --question U1
 ```
 
-`moondream` sometimes returns an empty caption for an image (the row
-then carries `processing_warnings: ["vlm_unavailable"]`), and it tends to
-do so again for the same image. `build` leaves such images out with a
+`moondream` used to return an empty caption for some images (the row
+then carries `processing_warnings: ["vlm_unavailable"]`), and did so
+again for the same image. Since the publisher's summary prompt for
+`moondream` was changed (PR #77), five test frames that had two empty
+captions before all got one. In case it still happens, `build` leaves such images out with a
 warning and keeps the numbering, so `obs_0002` stays missing rather than
 shifting the later IDs. `--retries N` publishes them again N times.
 
@@ -90,8 +101,9 @@ publisher stores a face-blurred copy of each image under another name):
 ```bash
 python3 answer_program.py cleanup --images frames --media records_media.json
 rm -rf frames records.json records_files.json records_media.json results
-``` `build` publishes
-each image once; to rebuild `records.json` from rows already in the
+```
+
+`build` publishes each image once; to rebuild `records.json` from rows already in the
 publisher (for example with `--field description_summary`), add
 `--skip-publish`.
 
@@ -111,7 +123,52 @@ python3 problem_program.py check --result results/u1_s2.json
 Compare with `answer_program.py`. The tests in
 `tests/test_vlm_caption_search.py` cover the reference functions.
 
-## 4. Going further
+## 4. Improvement exercise: one object, a different name in each caption
+
+With a real webcam, `moondream` described one small white case as an
+"iPod", then a "mouse", then a "box". The LLM then cannot tell that the
+case was put down and left behind: it reasons correctly from captions
+that do not say so. Two changes are tried here, without hiding that the
+captions lost the information:
+
+- **`S3`** (at search time) — S2 plus: an object with another name but
+  the same colour, size and place may be the same object; say so in
+  `reason` and `unconfirmed`. An object that stays in the same place all
+  the time is not something that was let go.
+- **`attributes`** (at build time) — ask a vision LLM (`qwen3.5:4b`
+  takes images) to fill in fixed fields per object: `category` from a
+  fixed list, `color`, `size` (小 / 中 / 大), `place` and `held`. The name,
+  which is what varied, is left out on purpose.
+
+```bash
+# with the made-up webcam-like record (no camera needed)
+python3 answer_program.py events --records fixtures/records_webcam_like.json --system S2 --question U1 --out results/wl_s2.json
+python3 answer_program.py events --records fixtures/records_webcam_like.json --system S3 --question U1 --out results/wl_s3.json
+python3 answer_program.py events --records fixtures/records_webcam_like_attr.json --system S3 --question U1 --out results/wla_s3.json
+python3 answer_program.py score --result results/wl_s3.json --key fixtures/ground_truth_webcam_like.json
+
+# with your own record from section 2
+python3 answer_program.py attributes --records records.json --images frames --out records_attr.json
+python3 answer_program.py events --records records_attr.json --system S3 --question U1
+```
+
+`attributes` sends each image straight to Ollama on the PC, not through
+the publisher, so the image is not face-blurred: use it only with
+images of your own hands or desk. It reads every image (about 90 s
+per image on an idle Apple M3, CPU only), and it needs the memory of
+the vision model: run it while the `vlm` container is idle. Also run
+`S3` on the sample record (`records_sample.json`) to see whether the
+looser rule makes up events.
+
+In one trial (CPU only, `qwen3.5:4b`), S2 on the captions cited the
+right frames but called the mouse "another object"; S3 on the captions
+linked iPod, mouse and box as one object and said the names differ.
+`objects` with names made S3 follow the name and find nothing; without
+names it found the event but misread `held`. On 5 synthetic frames,
+`attributes` itself wrote one red box as "medium / container" and then
+"small / tableware". Neither change brings back what the captions lost.
+
+## 5. Going further
 
 - Add a question of your own (for example, "someone was there for more
   than 10 seconds") and an answer key for it.

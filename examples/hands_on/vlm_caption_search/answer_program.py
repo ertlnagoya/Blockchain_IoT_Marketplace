@@ -15,10 +15,17 @@ Sub-commands (see README.md for the walkthrough):
             [{"image_id", "time_offset_sec", "description"}, ...]
   search  : single-image search. The LLM returns {"matched_ids", "reason"}
             under a JSON Schema passed to Ollama's ``format``.
+  attributes : (improvement exercise) ask a vision LLM for the category,
+            colour, size and place of each object in every image, and
+            add them to the record as "objects". Captions may name the
+            same object differently in each image; these fields stay
+            closer from image to image.
   events  : search for an event that spans several observations
             (an object was put down and left behind). Compare the
             system rules S1 (do not fill in what the record does not say)
-            and S2 (you may infer from changes of state).
+            and S2 (you may infer from changes of state). S3 (improvement
+            exercise) adds to S2: an object with another name but the same
+            colour, size and place may be the same object.
   check   : check an answer mechanically (do the IDs exist, do the times
             match the IDs, is the evidence in time order). A well-formed
             answer is not necessarily a correct one.
@@ -88,6 +95,8 @@ SEARCH_SCHEMA = {
     "additionalProperties": False,
 }
 
+_TEXT_ATTR = {"type": "string", "minLength": 1}
+
 EVENTS_ROLE = "あなたは、保存済みの画像の説明文を調べて巡回を手伝う係です。"
 
 EVENTS_RULES = {
@@ -106,6 +115,63 @@ EVENTS_RULES = {
         "説明文に直接書かれている内容と、複数の記録から推定した内容と、判断できない内容を区別します。"
         "説明文にない人や物を作り出してはいけません。人の意図を根拠なく断定してはいけません。"
     ),
+}
+# S3 (improvement exercise): S2 plus a rule for captions that name the same
+# object differently in each image (seen with a real webcam and moondream:
+# one small white case became an "iPod", a "mouse" and a "box").
+EVENTS_RULES["S3"] = EVENTS_RULES["S2"] + (
+    "説明文では、同じ物が画像ごとに別の名前で書かれることがあります。"
+    "名前が違っても、色、大きさ、置き場所が同じか近い物は、同じ物の候補として関連付けて構いません。"
+    "記録に objects があれば、その category、color、size、place も手がかりにします。"
+    "別の名前の物を同じ物と判断したときは、そう判断した根拠を reason に書き、"
+    "名前が一致しないことを unconfirmed に書きます。"
+    "最初から最後まで同じ場所にある物は、手放した物として扱いません。"
+)
+
+# Attributes (improvement exercise): a vision LLM fills in a fixed set of
+# fields per object, so that the same object is described the same way
+# from image to image. There is no "name" field on purpose: names are
+# what changed from image to image, and in a trial a record with names
+# made the LLM follow the name ("iPod") and miss the event.
+ATTR_CATEGORIES = [
+    "容器・ケース・箱", "袋", "布・衣類", "電子機器", "文具・本・紙",
+    "食器・ボトル", "傘", "その他",
+]
+
+ATTR_SYSTEM = (
+    "あなたは画像に写っている物を記録する係です。"
+    "机や床などに置かれた物と、手に持たれた物を、1 つずつ objects に入れます。"
+    "category は一覧から最も近いものを 1 つ選びます。"
+    "物の名前は書きません。名前が分からない物も、category、color、size、place は書きます。"
+    "size は、手のひらに収まる物を「小」、両手で持つ物を「中」、それより大きい物を「大」とします。"
+    "place には「机の中央」のように、何の上のどこにあるかを短く書きます。"
+    "held は、その物を手で持っていれば true にします。"
+    "hands_visible は、画像に手が写っていれば true にします。"
+    "人の顔や服装、画面や紙に書かれた文字は書きません。JSON だけを返します。"
+)
+
+ATTR_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "objects": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "category": {"type": "string", "enum": ATTR_CATEGORIES},
+                    "color": _TEXT_ATTR,
+                    "size": {"type": "string", "enum": ["小", "中", "大"]},
+                    "place": _TEXT_ATTR,
+                    "held": {"type": "boolean"},
+                },
+                "required": ["category", "color", "size", "place", "held"],
+                "additionalProperties": False,
+            },
+        },
+        "hands_visible": {"type": "boolean"},
+    },
+    "required": ["objects", "hands_visible"],
+    "additionalProperties": False,
 }
 
 EVENTS_OUTPUT = (
@@ -181,14 +247,20 @@ def events_system(rule: str) -> str:
 # --------------------------------------------------------------------------
 
 
+RECORD_KEYS = {"image_id", "time_offset_sec", "description"}
+
+
 def load_records(path: Path) -> list[dict]:
-    """Read records.json and make sure every row has the three keys."""
+    """Read records.json and make sure every row has the three keys.
+
+    A row may also carry "objects", added by the attributes sub-command.
+    """
     records = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(records, list) or not records:
         raise SystemExit(f"{path}: expected a non-empty JSON array")
     ids = set()
     for row in records:
-        if set(row) != {"image_id", "time_offset_sec", "description"}:
+        if not RECORD_KEYS <= set(row) <= RECORD_KEYS | {"objects"}:
             raise SystemExit(f"{path}: unexpected keys in {row}")
         if row["image_id"] in ids:
             raise SystemExit(f"{path}: duplicate image_id {row['image_id']}")
@@ -305,6 +377,16 @@ def build_chat_request(
             "num_predict": num_predict,
         },
     }
+
+
+def build_attr_request(model: str, image_b64: str, num_ctx: int, num_predict: int) -> dict:
+    """One image, the fixed attribute fields as JSON Schema."""
+    req = build_chat_request(
+        model, ATTR_SYSTEM, "この画像に写っている物を記録してください。",
+        ATTR_SCHEMA, num_ctx, num_predict,
+    )
+    req["messages"][1]["images"] = [image_b64]
+    return req
 
 
 def ask_ollama(ollama_url: str, req: dict, timeout: float) -> tuple[dict, float]:
@@ -507,6 +589,30 @@ def cmd_build(args: argparse.Namespace) -> None:
     print(f"[build] wrote {args.out} ({len(records)} records), {map_path} and {media_path}")
 
 
+def cmd_attributes(args: argparse.Namespace) -> None:
+    """Add "objects" to every record, asking a vision LLM about the image."""
+    import base64
+
+    records = load_records(args.records)
+    files = args.files or args.records.with_name(args.records.stem + "_files.json")
+    file_of = {m["image_id"]: m["file"] for m in json.loads(files.read_text(encoding="utf-8"))}
+    total = 0.0
+    for n, row in enumerate(records, 1):
+        image = args.images / file_of[row["image_id"]]
+        image_b64 = base64.b64encode(image.read_bytes()).decode("ascii")
+        req = build_attr_request(args.model, image_b64, args.num_ctx, args.num_predict)
+        answer, wall = ask_ollama(args.ollama_url, req, args.timeout)
+        total += wall
+        row["objects"] = answer["objects"]
+        summary = ", ".join(
+            f"{o['color']}/{o['size']}/{o['category']} @ {o['place']}" for o in answer["objects"]
+        )
+        print(f"[attributes] {n}/{len(records)} {row['image_id']} ({wall:.1f} s): {summary or '(none)'}")
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(records, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"[attributes] wrote {args.out} ({len(records)} records, {total:.1f} s)")
+
+
 def cmd_cleanup(args: argparse.Namespace) -> None:
     """Delete the images (and their derived copies) from the publisher."""
     names: set[str] = set()
@@ -603,11 +709,23 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--purpose", default="community_cleaning")
     p.add_argument("--retries", type=int, default=0,
                    help="publish an image again this many times when its caption is empty "
-                        "(moondream tends to fail again on the same image)")
+                        "(before PR #77 moondream tended to fail again on the same image)")
     p.add_argument("--skip-publish", action="store_true",
                    help="images were published before: only read /platform/ingest again")
     p.add_argument("--out", type=Path, default=Path("records.json"))
     p.set_defaults(func=cmd_build)
+
+    p = sub.add_parser("attributes", help="add the objects of every image to the record (improvement exercise)")
+    p.add_argument("--records", type=Path, default=Path("records.json"))
+    p.add_argument("--files", type=Path, help="image_id -> file; default: <records>_files.json")
+    p.add_argument("--images", type=Path, default=Path("frames"))
+    p.add_argument("--out", type=Path, default=Path("records_attr.json"))
+    p.add_argument("--ollama-url", default="http://localhost:11434")
+    p.add_argument("--model", default=DEFAULT_MODEL, help="a model that takes images (qwen3.5:4b does)")
+    p.add_argument("--num-ctx", type=int, default=8192)
+    p.add_argument("--num-predict", type=int, default=1024)
+    p.add_argument("--timeout", type=float, default=900)
+    p.set_defaults(func=cmd_attributes)
 
     p = sub.add_parser("cleanup", help="delete the published images from the publisher")
     p.add_argument("--base-url", default="http://localhost:8080")
