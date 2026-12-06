@@ -299,7 +299,9 @@ def test_vlm_per_backend_prompts_long_for_llava(monkeypatch):
 
 def test_vlm_per_backend_prompts_short_for_moondream(monkeypatch):
     """moondream / bakllava get a short prompt set: real-device finding
-    is they truncate to 3-10 char fragments on the long defaults."""
+    is they truncate to 3-10 char fragments on the long defaults.
+    moondream also gets its own one-sentence summary prompt, because
+    the short summary prompt made it return empty responses."""
     from publisher.app import vlm_client as vc_mod
 
     captured = []
@@ -321,9 +323,21 @@ def test_vlm_per_backend_prompts_short_for_moondream(monkeypatch):
     summary_prompt = captured[1]["prompt"]
     # Short set: under 200 chars per stage (vs >150 for long).
     assert len(full_prompt) < 200
-    # Still has the privacy-preserving distinction in the summary
-    # prompt (the whole point of the two-stage design).
-    assert "without naming" in summary_prompt.lower()
+    # Still steers the summary towards generic terms (the point of the
+    # two-stage design), with the plainer moondream wording.
+    assert "generic terms" in summary_prompt.lower()
+    assert summary_prompt == vc_mod._PROMPTS_MOONDREAM["summary"]
+    assert full_prompt == vc_mod._PROMPTS_SHORT["full"]
+
+
+def test_vlm_bakllava_keeps_short_summary_prompt():
+    """Only moondream switches to the one-sentence summary prompt;
+    bakllava keeps the short set."""
+    from publisher.app import vlm_client as vc_mod
+
+    prompts = vc_mod._prompts_for_model("bakllava:7b")
+    assert prompts is vc_mod._PROMPTS_SHORT
+    assert "without naming" in prompts["summary"].lower()
 
 
 def test_vlm_per_backend_prompts_unknown_falls_back_to_default(monkeypatch):
