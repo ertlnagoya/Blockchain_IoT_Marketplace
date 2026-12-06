@@ -44,7 +44,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib import request
+from urllib import error, request
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
@@ -399,8 +399,34 @@ def ask_ollama(ollama_url: str, req: dict, timeout: float) -> tuple[dict, float]
         method="POST",
     )
     start = time.perf_counter()
-    with request.urlopen(http_req, timeout=timeout) as resp:  # noqa: S310 - local Ollama
-        raw = json.load(resp)
+    try:
+        with request.urlopen(http_req, timeout=timeout) as resp:  # noqa: S310 - local Ollama
+            raw = json.load(resp)
+    except error.HTTPError as exc:
+        # Ollama puts the reason in the body, e.g.
+        # {"error": "model \"qwen3.5:4b\" not found, try pulling it first"}
+        detail = exc.read().decode("utf-8", "replace")
+        try:
+            detail = json.loads(detail).get("error", detail)
+        except (json.JSONDecodeError, AttributeError):
+            pass
+        hint = ""
+        if exc.code == 404 and "not found" in str(detail):
+            hint = (f"\n  pull the model first: docker exec iw3ip-ollama "
+                    f"ollama pull {req.get('model')}")
+        raise SystemExit(f"Ollama returned HTTP {exc.code}: {detail}{hint}") from exc
+    except TimeoutError as exc:
+        raise SystemExit(
+            f"Ollama did not answer within --timeout {timeout:g} s. A CPU-only PC "
+            "can take several minutes per question; stop other containers or "
+            "raise --timeout (e.g. --timeout 1800)."
+        ) from exc
+    except error.URLError as exc:
+        raise SystemExit(
+            f"could not reach Ollama at {ollama_url} ({exc.reason}). Is the "
+            "iw3ip-ollama container running (docker ps) and nothing else on "
+            "that port?"
+        ) from exc
     wall = time.perf_counter() - start
     content = raw.get("message", {}).get("content", "")
     try:

@@ -115,6 +115,10 @@ publisher (for example with `--field description_summary`), add
   unknown `image_id`, `time_offset_sec` that differs from the record,
   evidence out of time order.
 
+While a TODO is empty, the sub-command that needs it (`search` for
+TODO 1; `events` and `check` for TODO 2) prints `[todo] ...` and stops
+before asking Ollama.
+
 ```bash
 python3 problem_program.py search --question "傘が写っていると説明されている画像の ID をすべて返してください。"
 python3 problem_program.py check --result results/u1_s2.json

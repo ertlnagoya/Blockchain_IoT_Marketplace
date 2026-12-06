@@ -9,8 +9,8 @@ check / score). Fill in the TODOs, then run, for example:
   python3 problem_program.py events --system S2 --question U1 --out results/u1_s2.json
   python3 problem_program.py check --result results/u1_s2.json
 
-Until a TODO is filled in, the sub-command that needs it stops with
-NotImplementedError.
+Until a TODO is filled in, the sub-command that needs it (search for
+TODO 1; events and check for TODO 2) stops at once with a [todo] message.
 """
 from __future__ import annotations
 
@@ -52,13 +52,28 @@ def check_events(records: list[dict], answer_json: dict) -> list[str]:
     raise NotImplementedError("TODO 2: check IDs, times and order of the evidence")
 
 
+def _stop_until_done(message: str):
+    """A stand-in sub-command that stops before asking Ollama anything."""
+    def run(_args) -> None:
+        raise SystemExit(f"[todo] {message}")
+    return run
+
+
 def main() -> None:
-    # Swap the two pieces into the reference program, then run it.
+    # Swap the two pieces into the reference program, then run it. A
+    # sub-command whose TODO is still empty stops at once, so it neither
+    # falls back to the reference code nor waits minutes for the LLM first.
     try:
         answer.SEARCH_SCHEMA = build_search_schema()
     except NotImplementedError as exc:
-        print(f"[todo] {exc} (search will not work yet)")
-    answer.check_events = check_events
+        answer.cmd_search = _stop_until_done(f"{exc}; search needs it")
+    try:
+        check_events([], {"included_events": [], "excluded_events": []})
+    except NotImplementedError as exc:
+        answer.cmd_events = _stop_until_done(f"{exc}; events and check need it")
+        answer.cmd_check = answer.cmd_events
+    else:
+        answer.check_events = check_events
     answer.main()
 
 
