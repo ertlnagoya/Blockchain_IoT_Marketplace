@@ -100,3 +100,67 @@ def test_vision_analyzer_uses_the_configured_detector():
     assert sir.analyzer_version == "vision-opencv/v2-yunet"
     assert len(faces) == 1 and faces[0].confidence >= 0.9
     assert sir.people.count == 1
+
+
+SMALL_SHAPES = [(16, 16), (16, 640), (640, 16), (8, 8), (31, 200), (24, 24)]
+
+
+def test_yunet_on_tiny_images_never_returns_garbage():
+    """Below 32 px on a side, FaceDetectorYN returns rows of uninitialised
+    memory (inf, 1e25, score 1.0) depending on earlier calls; this made the
+    16x16 hands-on fixture fail /simulate/publish with HTTP 500. Mix large
+    and tiny frames the way the publisher sees them."""
+    det = fd.get_face_detector("yunet")
+    rng = np.random.default_rng(0)
+    big = _drawn_face()
+    for i in range(120):
+        det.detect(big)
+        h, w = SMALL_SHAPES[i % len(SMALL_SHAPES)]
+        img = rng.integers(0, 255, (h, w, 3), dtype=np.uint8) if i % 2 else np.full((h, w, 3), 128, np.uint8)
+        for x, y, bw, bh, s in det.detect(img):
+            assert 0 <= x and 0 <= y and x + bw <= w and y + bh <= h and 0 <= s <= 1
+
+
+def test_non_finite_rows_are_dropped(monkeypatch):
+    det = fd.FaceDetector("yunet")
+    rows = np.array([
+        [float("inf"), 0, 10, 10] + [0] * 10 + [1.0],
+        [5, float("nan"), 10, 10] + [0] * 10 + [1.0],
+        [10, 20, 30, 40] + [0] * 10 + [0.95],
+    ], np.float32)
+
+    class _Fake:
+        def setInputSize(self, size):
+            self.size = size
+
+        def detect(self, img):
+            return 1, rows
+
+    monkeypatch.setattr(det, "_det", _Fake())
+    assert det.detect(np.zeros((480, 640, 3), np.uint8)) == [(10, 20, 30, 40, pytest.approx(0.95))]
+    det.detect(np.zeros((16, 16, 3), np.uint8))
+    assert det._det.size == (fd.YUNET_MIN_INPUT, fd.YUNET_MIN_INPUT)  # padded
+
+
+def test_redactor_blurs_the_16px_hands_on_fixture():
+    from examples.hands_on.data_user_vc_tiered.provider_with_media import _TINY_JPEG
+
+    data = _TINY_JPEG  # what provider_with_media.py writes to fixtures/stage_t_demo.jpg
+    for _ in range(20):
+        _opencv_blur_faces(_jpeg(_drawn_face()), ext=".jpg", detector="yunet")
+        out = _opencv_blur_faces(data, ext=".jpg", detector="yunet")
+        assert cv2.imdecode(np.frombuffer(out, np.uint8), cv2.IMREAD_COLOR).shape[:2] == (16, 16)
+
+
+def test_redactor_reports_any_opencv_failure_as_redaction_error(monkeypatch):
+    """The pipeline catches only RedactionError (-> redaction_unavailable);
+    anything else would make /simulate/publish answer HTTP 500."""
+    from publisher.app import image_redactor
+
+    class _Broken:
+        def detect(self, img):
+            raise OverflowError("cannot convert float infinity to integer")
+
+    monkeypatch.setattr(image_redactor, "get_face_detector", lambda *a, **k: _Broken())
+    with pytest.raises(RedactionError, match="OverflowError"):
+        _opencv_blur_faces(_jpeg(_drawn_face()), ext=".jpg", detector="yunet")

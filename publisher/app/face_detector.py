@@ -18,6 +18,7 @@ of the Haar-based redactor and in 2 outputs of the YuNet-based one.
 """
 from __future__ import annotations
 
+import math
 import os
 import threading
 from pathlib import Path
@@ -30,6 +31,12 @@ DEFAULT_MODEL_PATH = (
 YUNET_SCORE_THRESHOLD = 0.9
 YUNET_NMS_THRESHOLD = 0.3
 YUNET_TOP_K = 5000
+# YuNet's heads run at strides 8, 16 and 32. When a side of the input is
+# under 32 px, the stride-32 map has no rows or columns and
+# FaceDetectorYN.detect() returns rows of uninitialised memory (score 1.0,
+# coordinates such as inf or 1e25), which depend on earlier calls. Smaller
+# images are padded to this size, so they still get a real detection.
+YUNET_MIN_INPUT = 64
 # Minimum size for the Haar path (unchanged). YuNet detections are kept at
 # any size: a small face left unblurred is a leak, not a saving.
 HAAR_MIN_SIZE = 30
@@ -88,8 +95,14 @@ class FaceDetector:
 
         H, W = img.shape[:2]
         if self.backend == "yunet":
+            if H < YUNET_MIN_INPUT or W < YUNET_MIN_INPUT:
+                img = cv2.copyMakeBorder(
+                    img, 0, max(0, YUNET_MIN_INPUT - H), 0, max(0, YUNET_MIN_INPUT - W),
+                    cv2.BORDER_CONSTANT, value=(0, 0, 0),
+                )
+            h_in, w_in = img.shape[:2]
             with self._lock:
-                self._det.setInputSize((W, H))
+                self._det.setInputSize((w_in, h_in))
                 _, rows = self._det.detect(img)
             raw = [] if rows is None else [(r[0], r[1], r[2], r[3], float(r[14])) for r in rows]
         else:
@@ -101,6 +114,9 @@ class FaceDetector:
 
         out = []
         for x, y, w, h, s in raw:
+            # Never trust a row that is not a number (see YUNET_MIN_INPUT).
+            if not all(math.isfinite(v) for v in (x, y, w, h, s)):
+                continue
             # YuNet boxes can start outside the frame; clip so callers can slice.
             x0, y0 = max(0, int(round(x))), max(0, int(round(y)))
             x1, y1 = min(W, int(round(x + w))), min(H, int(round(y + h)))
