@@ -94,13 +94,32 @@ _PROMPTS_SHORT = {
 # surfaced as `vlm_unavailable`. The full prompt still answered for the
 # same frames. This one-sentence prompt produced a non-empty summary
 # for all 92 frames. It still steers towards generic terms, but it is
-# less strict than the long default, so check the summary for names.
+# less strict than the long default, so check the summary for names:
+# moondream does not follow "do not mention ..." instructions (a
+# no-brand-names prompt still printed "JBL" from a speaker).
+#
+# moondream also needs its own answer template. The template that
+# ships with the Ollama model ends in "Answer: " with a trailing space,
+# so the first token cannot be the natural " A" / " The" and the model
+# starts mid-word instead: summaries began with "urn of water ..." or
+# "iced coffee ..." and invented an urn in almost every frame (2026-12,
+# same frames, temperature 0). Full descriptions dodged it only
+# because they start with a newline. Dropping the space fixed every
+# frame (20/20, no empty summary, no invented object at the start).
+# "[img-0]" places the image where the stock template has it; without
+# it Ollama answers "Failed to tokenize prompt".
+_MOONDREAM_TEMPLATE = (
+    "[img-0]{{ if .Prompt }} Question: {{ .Prompt }}\n\n{{ end }}"
+    " Answer:{{ .Response }}\n"
+)
+
 _PROMPTS_MOONDREAM = {
     "full": _PROMPTS_SHORT["full"],
     "summary": (
         "Describe this image in one sentence. "
         "Use generic terms for people and places."
     ),
+    "template": _MOONDREAM_TEMPLATE,
 }
 
 # Per-backend prompt selection. Match by case-insensitive prefix on
@@ -198,10 +217,17 @@ def _fetch_image_b64(image_url: str, *, timeout: float = 10.0) -> str:
 
 
 def _ollama_generate(
-    *, api_url: str, model: str, prompt: str, image_b64: str
+    *, api_url: str, model: str, prompt: str, image_b64: str,
+    template: str | None = None,
 ) -> str:
     """Call Ollama's /api/generate with stream=False. Returns the
-    plain-text completion. Raises VLMError on any HTTP / shape problem."""
+    plain-text completion. Raises VLMError on any HTTP / shape problem.
+
+    ``template`` overrides the model's prompt template for this call.
+    If the server rejects it with HTTP 400 (an Ollama version that no
+    longer accepts the override), the call is retried once with the
+    model's own template, so a template problem degrades the answer
+    instead of turning into ``vlm_unavailable``."""
     endpoint = api_url.rstrip("/") + "/api/generate"
     body = {
         "model": model,
@@ -209,9 +235,19 @@ def _ollama_generate(
         "images": [image_b64],
         "stream": False,
     }
+    if template is not None:
+        body["template"] = template
     try:
         with httpx.Client(timeout=_ollama_timeout()) as client:
             r = client.post(endpoint, json=body)
+            if r.status_code == 400 and "template" in body:
+                logger.warning(
+                    "vlm template override rejected (HTTP 400: %s); "
+                    "retrying with the model's own template",
+                    r.text[:200],
+                )
+                body.pop("template")
+                r = client.post(endpoint, json=body)
             r.raise_for_status()
             payload = r.json()
     except httpx.HTTPError as exc:
@@ -299,17 +335,22 @@ class VLMClient:
             "moondream" if prompts is _PROMPTS_MOONDREAM
             else "short" if prompts is _PROMPTS_SHORT else "default",
         )
+        # Pass `template` only for prompt sets that define one, so the
+        # call for every other model is unchanged.
+        extra = {"template": prompts["template"]} if "template" in prompts else {}
         full = _ollama_generate(
             api_url=self.api_url,
             model=self.model,
             prompt=prompts["full"],
             image_b64=image_b64,
+            **extra,
         )
         summary = _ollama_generate(
             api_url=self.api_url,
             model=self.model,
             prompt=prompts["summary"],
             image_b64=image_b64,
+            **extra,
         )
         logger.info(
             "vlm_describe_done full_len=%d summary_len=%d",
