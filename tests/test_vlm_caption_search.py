@@ -146,3 +146,35 @@ def test_media_names_for_includes_derived_copies():
         {"image_url": f"http://publisher/media/{other}.jpg", "image_url_redacted": f"http://publisher/media/{'e' * 64}.jpg"},
     ]
     assert answer.media_names_for(rows, uploads) == sorted([a, b, r])
+
+
+def test_webcam_like_fixtures_agree_with_their_answer_key():
+    plain = answer.load_records(ROOT / "fixtures" / "records_webcam_like.json")
+    attr = answer.load_records(ROOT / "fixtures" / "records_webcam_like_attr.json")
+    key = json.loads((ROOT / "fixtures" / "ground_truth_webcam_like.json").read_text())
+    assert [{k: r[k] for k in answer.RECORD_KEYS} for r in attr] == plain
+    ids = {r["image_id"] for r in plain}
+    for event in key["events"]:
+        assert answer._anchors(event) <= ids
+    for row in attr:
+        for obj in row["objects"]:
+            assert obj["category"] in answer.ATTR_CATEGORIES
+            assert obj["size"] in ("小", "中", "大")
+
+
+def test_load_records_accepts_objects_but_not_other_keys(tmp_path):
+    good = tmp_path / "good.json"
+    good.write_text(json.dumps([{"image_id": "a", "time_offset_sec": 0, "description": "d", "objects": []}]))
+    assert answer.load_records(good)[0]["objects"] == []
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps([{"image_id": "a", "time_offset_sec": 0, "description": "d", "extra": 1}]))
+    with pytest.raises(SystemExit):
+        answer.load_records(bad)
+
+
+def test_s3_extends_s2_and_attr_request_carries_the_image():
+    assert answer.EVENTS_RULES["S3"].startswith(answer.EVENTS_RULES["S2"])
+    req = answer.build_attr_request("m", "QUJD", 8192, 512)
+    assert req["messages"][1]["images"] == ["QUJD"]
+    assert req["format"] is answer.ATTR_SCHEMA
+    assert req["messages"][0]["content"] == answer.ATTR_SYSTEM
