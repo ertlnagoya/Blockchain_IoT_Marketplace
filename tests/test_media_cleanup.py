@@ -148,3 +148,92 @@ def test_all_ingested_refuses_when_ingest_cannot_be_read(monkeypatch):
     monkeypatch.setattr(mc.subprocess, "run", _Run())
     with pytest.raises(SystemExit, match="PLATFORM_INGEST_READ_ENABLED"):
         mc.main(["--all-ingested"])
+
+
+def _run_mark_script(store: Path, *args: str) -> subprocess.CompletedProcess:
+    import os
+    import sys
+
+    env = dict(os.environ, MEDIA_STORE_PATH=str(store))
+    return subprocess.run([sys.executable, "-c", mc.MARK_SCRIPT, *args],
+                          env=env, capture_output=True, text=True)
+
+
+def test_mark_script_lists_only_files_stored_after_the_mark(tmp_path):
+    import os
+
+    store = tmp_path / "data" / "media"
+    (store / ".c2pa").mkdir(parents=True)
+    old = store / f"{OTHER}.jpg"
+    old.write_text("before")
+    assert _run_mark_script(store, "since").returncode == 3  # no mark yet
+    assert _run_mark_script(store, "mark").returncode == 0
+    mark = tmp_path / "data" / ".hands_on_media_mark"
+    assert mark.exists()  # next to the media store, not served under /media/
+    t = mark.stat().st_mtime_ns
+    os.utime(old, ns=(t - 10**9, t - 10**9))
+    for name in (f"{A}.jpg", f"{R}.jpg", f"{CARD}.svg"):
+        (store / name).write_text("after")
+        os.utime(store / name, ns=(t + 10**9, t + 10**9))
+    (store / ".c2pa" / f"{A}.json").write_text("{}")
+    out = _run_mark_script(store, "since")
+    assert out.returncode == 0
+    assert out.stdout.split() == sorted([A, R, CARD])
+
+
+def test_since_mark_deletes_what_the_container_lists(monkeypatch):
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        if "-c" in cmd and cmd[cmd.index("-c") + 1] == mc.MARK_SCRIPT:
+            return subprocess.CompletedProcess(cmd, 0, f"{A}\n{R}\nnot-a-sha\n", "")
+        return subprocess.CompletedProcess(cmd, 0, "2\n", "")
+
+    monkeypatch.setattr(mc.subprocess, "run", run)
+    monkeypatch.setattr(mc, "get_json", lambda url: [])
+    out = mc.cleanup([], since_mark=True, container="pub")
+    assert out["names"] == sorted([A, R]) and out["deleted"] == 2
+    assert calls[0][:4] == ["docker", "exec", "pub", "python"] and calls[0][-1] == "since"
+    assert sorted(calls[1][-2:]) == sorted([A, R])
+
+
+def test_since_mark_without_a_mark_says_to_set_one(monkeypatch):
+    monkeypatch.setattr(mc.subprocess, "run",
+                        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 3, "", ""))
+    monkeypatch.setattr(mc, "get_json", lambda url: [])
+    with pytest.raises(SystemExit, match="--mark"):
+        mc.main(["--since-mark"])
+
+
+def test_mark_runs_in_the_publisher(monkeypatch, capsys):
+    run = _Run(stdout="")
+    monkeypatch.setattr(mc.subprocess, "run", run)
+    mc.main(["--mark"])
+    assert run.calls[0][:4] == ["docker", "exec", "iw3ip-publisher", "python"]
+    assert run.calls[0][-1] == "mark"
+    assert "mark set" in capsys.readouterr().out
+
+
+def test_mark_refuses_to_hide_files_not_yet_deleted(tmp_path):
+    import os
+
+    store = tmp_path / "data" / "media"
+    store.mkdir(parents=True)
+    assert _run_mark_script(store, "mark").returncode == 0
+    mark = tmp_path / "data" / ".hands_on_media_mark"
+    t = mark.stat().st_mtime_ns
+    (store / f"{A}.jpg").write_text("after")
+    os.utime(store / f"{A}.jpg", ns=(t + 10**9, t + 10**9))
+    out = _run_mark_script(store, "mark")
+    assert (out.returncode, out.stdout.strip()) == (4, "1")
+    assert mark.stat().st_mtime_ns == t  # not moved
+    assert _run_mark_script(store, "mark", "force").returncode == 0
+    assert mark.stat().st_mtime_ns > t  # moved
+
+
+def test_mark_refusal_tells_how_to_go_on(monkeypatch):
+    monkeypatch.setattr(mc.subprocess, "run",
+                        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 4, "3\n", ""))
+    with pytest.raises(SystemExit, match="--since-mark.*--mark --force"):
+        mc.main(["--mark"])
