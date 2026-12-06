@@ -178,3 +178,53 @@ def test_s3_extends_s2_and_attr_request_carries_the_image():
     assert req["messages"][1]["images"] == ["QUJD"]
     assert req["format"] is answer.ATTR_SCHEMA
     assert req["messages"][0]["content"] == answer.ATTR_SYSTEM
+
+
+def _raise_on_urlopen(monkeypatch, exc):
+    def fake_urlopen(*args, **kwargs):
+        raise exc
+
+    monkeypatch.setattr(answer.request, "urlopen", fake_urlopen)
+
+
+def test_ask_ollama_shows_missing_model_and_how_to_pull(monkeypatch):
+    import io
+    from urllib import error
+
+    body = io.BytesIO(b'{"error": "model \'qwen3.5:4b\' not found"}')
+    _raise_on_urlopen(
+        monkeypatch,
+        error.HTTPError("http://localhost:11434/api/chat", 404, "Not Found", {}, body),
+    )
+    req = {"model": "qwen3.5:4b", "messages": []}
+    with pytest.raises(SystemExit) as info:
+        answer.ask_ollama("http://localhost:11434", req, 10)
+    msg = str(info.value)
+    assert "model 'qwen3.5:4b' not found" in msg
+    assert "ollama pull qwen3.5:4b" in msg
+
+
+def test_ask_ollama_explains_timeout_and_refused_connection(monkeypatch):
+    from urllib import error
+
+    _raise_on_urlopen(monkeypatch, TimeoutError("timed out"))
+    with pytest.raises(SystemExit, match="--timeout"):
+        answer.ask_ollama("http://localhost:11434", {"model": "m"}, 900)
+
+    _raise_on_urlopen(monkeypatch, error.URLError(ConnectionRefusedError(61, "Connection refused")))
+    with pytest.raises(SystemExit, match="iw3ip-ollama"):
+        answer.ask_ollama("http://localhost:11434", {"model": "m"}, 900)
+
+
+def test_problem_program_stops_before_asking_ollama_while_todos_are_empty(monkeypatch, capsys):
+    problem = _load("problem_program")
+
+    def no_ollama(*_a, **_k):
+        raise AssertionError("must not ask Ollama while a TODO is empty")
+
+    monkeypatch.setattr(problem.answer, "ask_ollama", no_ollama)
+    for argv in (["search", "--question", "q"], ["events"], ["check", "--result", "x.json"]):
+        monkeypatch.setattr("sys.argv", ["problem_program.py", *argv])
+        with pytest.raises(SystemExit) as exc:
+            problem.main()
+        assert str(exc.value).startswith("[todo] TODO")
