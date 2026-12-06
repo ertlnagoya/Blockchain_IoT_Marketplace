@@ -173,6 +173,11 @@ names it found the event but misread `held`. On 5 synthetic frames,
 - Add a question of your own (for example, "someone was there for more
   than 10 seconds") and an answer key for it.
 - Run the same questions with `--field description_summary` and compare
-  what the search can and cannot find.
+  what the search can and cannot find. On five synthetic frames (a red box
+  is put on a table and left there), the summaries after PR #84 found the
+  event with S2 and S3, while the full captions did not find it with any
+  rule. Both kinds of caption still added objects that are not in the
+  frames (a tablecloth, a window, a bench). Before PR #84 every summary
+  began "urn of …" and no rule found the event.
 - Pass 4 images directly to a VLM with the same question and compare the
   time and the answer with the caption-based search.
