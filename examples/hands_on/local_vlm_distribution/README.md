@@ -110,6 +110,22 @@ python examples/hands_on/local_vlm_distribution/answer_program.py \
 retrieval of `description_full` / `description_summary` is covered in the
 DataUserVC tiered-access hands-on.
 
+### Clean up
+
+`/media/upload` stores `snapshot.jpg` in the publisher's data volume
+(`infra_publisher_data`), and with `IMAGE_REDACTION_BACKEND=opencv` the
+publisher stores a face-blurred copy under another name. `docker compose down`
+keeps the volume, so delete them **before stopping the publisher** (the
+blurred copy is found through `/platform/ingest`, whose rows live only in the
+publisher's memory). Do not delete the whole volume: it also holds the issuer
+key, the consents and the audit log.
+
+```bash
+python3 examples/hands_on/media_cleanup.py snapshot.jpg
+# the image is gone locally (taken again)? delete every ingested image instead:
+python3 examples/hands_on/media_cleanup.py --all-ingested
+```
+
 ## 3. Advanced: add a feature from scratch
 
 Pick one and implement it yourself (no template):

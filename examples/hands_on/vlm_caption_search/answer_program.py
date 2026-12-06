@@ -32,10 +32,7 @@ Only the standard library is needed, except for ``capture`` (OpenCV).
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
-import re
-import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -51,6 +48,15 @@ from examples.hands_on.common import (  # noqa: E402
     load_json,
     post_json,
     upload_media,
+)
+from examples.hands_on.media_cleanup import (  # noqa: E402
+    DEFAULT_CONTAINER,
+    delete_media,
+    derived_names,
+    expand_names,
+    fetch_ingest,
+    file_sha,
+    media_sha,
 )
 
 HERE = Path(__file__).resolve().parent
@@ -190,11 +196,6 @@ def load_records(path: Path) -> list[dict]:
     return records
 
 
-def media_sha(image_url: str) -> str:
-    """/media/<sha256>.jpg?... -> <sha256>."""
-    return image_url.split("?", 1)[0].rsplit("/", 1)[-1].split(".", 1)[0]
-
-
 def media_names_for(rows: list[dict], uploads: list[dict]) -> list[str]:
     """Every /media/ file the publisher stored for the uploaded images.
 
@@ -203,15 +204,7 @@ def media_names_for(rows: list[dict], uploads: list[dict]) -> list[str]:
     names. They are found through the ingested rows of the images.
     """
     shas = {media_sha(u["url"]) for u in uploads}
-    names = set(shas)
-    for row in rows:
-        url = row.get("image_url")
-        if not url or media_sha(url) not in shas:
-            continue
-        for value in row.values():
-            if isinstance(value, str) and "/media/" in value:
-                names.add(media_sha(value))
-    return sorted(names)
+    return sorted(shas | derived_names(rows, shas))
 
 
 def records_from_ingest(
@@ -514,41 +507,20 @@ def cmd_build(args: argparse.Namespace) -> None:
     print(f"[build] wrote {args.out} ({len(records)} records), {map_path} and {media_path}")
 
 
-SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
-CLEANUP_SCRIPT = (
-    'cd "$MEDIA_STORE_PATH" || exit 1; n=0; '
-    'for s in "$@"; do for f in "$s".* ".c2pa/$s.json"; do '
-    'if [ -e "$f" ]; then rm -f "$f"; n=$((n+1)); fi; done; done; echo "$n"'
-)
-
-
 def cmd_cleanup(args: argparse.Namespace) -> None:
     """Delete the images (and their derived copies) from the publisher."""
     names: set[str] = set()
     if args.images.is_dir():
         for image in args.images.iterdir():
             if image.suffix.lower() in IMAGE_SUFFIXES:
-                names.add(hashlib.sha256(image.read_bytes()).hexdigest())
+                names.add(file_sha(image))
     if args.media.is_file():
         names.update(json.loads(args.media.read_text(encoding="utf-8")))
     if not names:
         raise SystemExit(f"nothing to delete: no images in {args.images} and no {args.media}")
-    try:
-        rows = get_json(args.base_url.rstrip("/") + "/platform/ingest")
-        names.update(media_names_for(rows, [{"url": f"/media/{n}.jpg"} for n in names]))
-    except Exception:  # noqa: BLE001 - the publisher may already be stopped
-        pass
-    names = {n for n in names if SHA256_HEX.match(n)}
-    result = subprocess.run(
-        ["docker", "exec", args.container, "sh", "-c", CLEANUP_SCRIPT, "sh", *sorted(names)],
-        capture_output=True, text=True,
-    )
-    if result.returncode != 0:
-        raise SystemExit(
-            f"could not delete from {args.container} ({result.stderr.strip()}): start the publisher "
-            "again (docker compose -f infra/docker-compose.yml --profile vlm up -d publisher) and retry"
-        )
-    print(f"[cleanup] deleted {result.stdout.strip()} files from {args.container} "
+    names = expand_names(names, fetch_ingest(args.base_url))
+    deleted = delete_media(names, args.container)
+    print(f"[cleanup] deleted {deleted} files from {args.container} "
           f"({len(names)} media names checked)")
 
 
@@ -642,7 +614,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--images", type=Path, default=Path("frames"))
     p.add_argument("--media", type=Path, default=Path("records_media.json"),
                    help="written by build: every media file stored for the images")
-    p.add_argument("--container", default="iw3ip-publisher")
+    p.add_argument("--container", default=DEFAULT_CONTAINER)
     p.set_defaults(func=cmd_cleanup)
 
     for name, func, help_text in (
