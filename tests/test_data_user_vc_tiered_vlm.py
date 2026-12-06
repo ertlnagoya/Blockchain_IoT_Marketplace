@@ -14,6 +14,7 @@ test_data_user_vc_tiered.py uses for processor-level tests).
 """
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 from datetime import datetime, timezone, timedelta
@@ -309,8 +310,8 @@ def test_vlm_per_backend_prompts_short_for_moondream(monkeypatch):
     def fake_fetch(image_url, *, timeout=10.0):
         return "ZmFrZS1iYXNlNjQ="
 
-    def fake_generate(*, api_url, model, prompt, image_b64):
-        captured.append({"model": model, "prompt": prompt})
+    def fake_generate(*, api_url, model, prompt, image_b64, template=None):
+        captured.append({"model": model, "prompt": prompt, "template": template})
         return "ok"
 
     monkeypatch.setattr(vc_mod, "_fetch_image_b64", fake_fetch)
@@ -328,6 +329,95 @@ def test_vlm_per_backend_prompts_short_for_moondream(monkeypatch):
     assert "generic terms" in summary_prompt.lower()
     assert summary_prompt == vc_mod._PROMPTS_MOONDREAM["summary"]
     assert full_prompt == vc_mod._PROMPTS_SHORT["full"]
+    # Both stages use the moondream answer template (no trailing space
+    # after "Answer:"), otherwise summaries start mid-word ("urn of").
+    assert [c["template"] for c in captured] == [vc_mod._MOONDREAM_TEMPLATE] * 2
+
+
+def test_moondream_template_has_no_space_after_answer():
+    """The stock template ends in "Answer: " and makes moondream start
+    mid-word. Ours must end the answer cue without that space and keep
+    the image placeholder Ollama needs to tokenize the prompt."""
+    from publisher.app import vlm_client as vc_mod
+
+    t = vc_mod._MOONDREAM_TEMPLATE
+    assert t.startswith("[img-0]")
+    assert " Answer:{{ .Response }}" in t
+    assert "Answer: {{" not in t
+    assert "Question: {{ .Prompt }}\n\n" in t
+
+
+def _mock_ollama(monkeypatch, handler):
+    """Route the httpx.Client that _ollama_generate opens to `handler`."""
+    import httpx
+    from publisher.app import vlm_client as vc_mod
+
+    real_client = httpx.Client
+
+    def client_factory(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(vc_mod.httpx, "Client", client_factory)
+    return vc_mod
+
+
+def test_ollama_generate_sends_template_only_when_given(monkeypatch):
+    import httpx
+
+    bodies = []
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={"response": " A bed in a room."})
+
+    vc_mod = _mock_ollama(monkeypatch, handler)
+    out = vc_mod._ollama_generate(
+        api_url="http://vlm:11434", model="moondream", prompt="p",
+        image_b64="eA==", template="T",
+    )
+    vc_mod._ollama_generate(
+        api_url="http://vlm:11434", model="llava", prompt="p", image_b64="eA==",
+    )
+    assert out == "A bed in a room."
+    assert bodies[0]["template"] == "T"
+    assert "template" not in bodies[1]
+
+
+def test_ollama_generate_retries_without_template_on_400(monkeypatch):
+    """An Ollama that rejects the override must not turn every publish
+    into vlm_unavailable: retry once with the model's own template."""
+    import httpx
+
+    bodies = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        bodies.append(body)
+        if "template" in body:
+            return httpx.Response(400, json={"error": "Failed to tokenize prompt"})
+        return httpx.Response(200, json={"response": "fallback answer"})
+
+    vc_mod = _mock_ollama(monkeypatch, handler)
+    out = vc_mod._ollama_generate(
+        api_url="http://vlm:11434", model="moondream", prompt="p",
+        image_b64="eA==", template="T",
+    )
+    assert out == "fallback answer"
+    assert ["template" in b for b in bodies] == [True, False]
+
+
+def test_ollama_generate_400_without_template_still_raises(monkeypatch):
+    import httpx
+
+    def handler(request):
+        return httpx.Response(400, json={"error": "bad"})
+
+    vc_mod = _mock_ollama(monkeypatch, handler)
+    with pytest.raises(VLMError):
+        vc_mod._ollama_generate(
+            api_url="http://vlm:11434", model="llava", prompt="p", image_b64="eA==",
+        )
 
 
 def test_vlm_bakllava_keeps_short_summary_prompt():
