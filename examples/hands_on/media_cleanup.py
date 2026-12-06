@@ -24,6 +24,19 @@ found through ``GET /platform/ingest`` (the publisher must run with
 ``PLATFORM_INGEST_READ_ENABLED=true``), and the ingested rows are kept
 only in memory, so they are gone once the publisher stops.
 
+When the images are not on this PC (uploaded from a phone, or made
+inside a program) or ``/platform/ingest`` cannot be read, use a mark
+instead. Set it before sending anything, and later delete every media
+file the publisher stored after the mark, derived copies included:
+
+    python3 examples/hands_on/media_cleanup.py --mark
+    ... send images ...
+    python3 examples/hands_on/media_cleanup.py --since-mark
+
+The mark is a file next to the media store, in the same volume, so it
+survives a restart of the publisher. A file that was already stored
+before the mark (the same image sent again) is left alone.
+
 Only the standard library is needed.
 """
 from __future__ import annotations
@@ -53,6 +66,68 @@ CLEANUP_SCRIPT = (
     'for s in "$@"; do for f in "$s".* ".c2pa/$s.json"; do '
     'if [ -e "$f" ]; then rm -f "$f"; n=$((n+1)); fi; done; done; echo "$n"'
 )
+
+# Runs inside the publisher container (python is in the image).
+# "since": print the names of the media files stored at or after the
+# mark, one per line; exit 3 without a mark.
+# "mark": touch the mark file. When files stored after the previous mark
+# are still there, print how many and exit 4 instead (unless "force"),
+# so that moving the mark does not hide them from --since-mark.
+MARK_SCRIPT = """
+import os, sys
+from pathlib import Path
+store = Path(os.environ["MEDIA_STORE_PATH"])
+mark = store.parent / ".hands_on_media_mark"
+def since():
+    t = mark.stat().st_mtime_ns
+    return sorted({p.name.split(".", 1)[0] for p in store.iterdir()
+                   if p.is_file() and p.stat().st_mtime_ns >= t})
+if sys.argv[1] == "mark":
+    if mark.exists() and "force" not in sys.argv[2:] and since():
+        print(len(since()))
+        sys.exit(4)
+    mark.write_text("")
+    os.utime(mark)
+    sys.exit(0)
+if not mark.exists():
+    sys.exit(3)
+print("\\n".join(since()))
+"""
+
+
+def _exec(container: str, args: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(["docker", "exec", container, *args], capture_output=True, text=True)
+
+
+def _publisher_down(container: str, stderr: str, what: str = "reach") -> SystemExit:
+    return SystemExit(
+        f"could not {what} {container} ({stderr.strip()}): start the publisher "
+        "again (docker compose -f infra/docker-compose.yml up -d publisher) and retry"
+    )
+
+
+def set_mark(container: str = DEFAULT_CONTAINER, force: bool = False) -> None:
+    """Remember now: --since-mark deletes the media stored after this."""
+    result = _exec(container, ["python", "-c", MARK_SCRIPT, "mark", *(["force"] if force else [])])
+    if result.returncode == 4:
+        raise SystemExit(
+            f"{result.stdout.strip()} media names stored after the previous mark are not deleted "
+            "yet: delete them first with --since-mark (or keep them and move the mark "
+            "with --mark --force)"
+        )
+    if result.returncode != 0:
+        raise _publisher_down(container, result.stderr)
+
+
+def names_since_mark(container: str = DEFAULT_CONTAINER) -> set[str]:
+    """Names of the media files the publisher stored after the mark."""
+    result = _exec(container, ["python", "-c", MARK_SCRIPT, "since"])
+    if result.returncode == 3:
+        raise SystemExit("no mark: run media_cleanup.py --mark before sending images "
+                         "(images sent before that have to be given as files)")
+    if result.returncode != 0:
+        raise _publisher_down(container, result.stderr)
+    return {n for n in result.stdout.split() if SHA256_HEX.match(n)}
 
 
 def media_sha(image_url: str) -> str:
@@ -123,15 +198,9 @@ def delete_media(names: set[str], container: str = DEFAULT_CONTAINER) -> int:
     """
     if not names:
         return 0
-    result = subprocess.run(
-        ["docker", "exec", container, "sh", "-c", CLEANUP_SCRIPT, "sh", *sorted(names)],
-        capture_output=True, text=True,
-    )
+    result = _exec(container, ["sh", "-c", CLEANUP_SCRIPT, "sh", *sorted(names)])
     if result.returncode != 0:
-        raise SystemExit(
-            f"could not delete from {container} ({result.stderr.strip()}): start the publisher "
-            "again (docker compose -f infra/docker-compose.yml up -d publisher) and retry"
-        )
+        raise _publisher_down(container, result.stderr, "delete from")
     try:
         return int(result.stdout.strip() or 0)
     except ValueError:
@@ -145,10 +214,12 @@ def cleanup(
     base_url: str = "http://localhost:8080",
     container: str = DEFAULT_CONTAINER,
     all_ingested: bool = False,
+    since_mark: bool = False,
 ) -> dict:
     """Delete ``files`` (as uploaded) and ``names`` with their copies.
 
     With ``all_ingested``, every image in the ingested rows is deleted too.
+    With ``since_mark``, every media file stored after the mark is deleted too.
     Returns ``{"names": [...], "deleted": n, "ingest_read": bool}``.
     """
     shas = set(names or ())
@@ -160,6 +231,8 @@ def cleanup(
             raise SystemExit("--all-ingested needs GET /platform/ingest: the publisher must be "
                              "running with PLATFORM_INGEST_READ_ENABLED=true")
         shas |= ingested_names(rows)
+    if since_mark:
+        shas |= names_since_mark(container)
     all_names = expand_names(shas, rows)
     deleted = delete_media(all_names, container)
     return {"names": sorted(all_names), "deleted": deleted, "ingest_read": rows is not None}
@@ -174,22 +247,35 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--all-ingested", action="store_true",
                         help="also delete every image in GET /platform/ingest (all the rows "
                              "the publisher received since it started)")
+    parser.add_argument("--mark", action="store_true",
+                        help="set the mark now (run it before sending images) and exit")
+    parser.add_argument("--force", action="store_true",
+                        help="with --mark: move the mark even if media stored after the "
+                             "previous mark are not deleted yet")
+    parser.add_argument("--since-mark", action="store_true",
+                        help="also delete every media file the publisher stored after the mark")
     parser.add_argument("--base-url", default="http://localhost:8080")
     parser.add_argument("--container", default=DEFAULT_CONTAINER)
     args = parser.parse_args(argv)
 
+    if args.mark:
+        set_mark(args.container, args.force)
+        print(f"[cleanup] mark set in {args.container}: media stored from now on can be "
+              "deleted with --since-mark")
+        return
     missing = [str(p) for p in args.files if not p.is_file()]
     if missing:
         raise SystemExit(f"no such file: {', '.join(missing)}")
     names: set[str] = set()
     if args.names:
         names.update(json.loads(args.names.read_text(encoding="utf-8")))
-    if not args.files and not names and not args.all_ingested:
-        raise SystemExit("nothing to delete: give the image files (or --names, --all-ingested)")
+    if not args.files and not names and not args.all_ingested and not args.since_mark:
+        raise SystemExit("nothing to delete: give the image files "
+                         "(or --names, --all-ingested, --since-mark)")
 
     out = cleanup(args.files, names, base_url=args.base_url, container=args.container,
-                  all_ingested=args.all_ingested)
-    if not out["ingest_read"]:
+                  all_ingested=args.all_ingested, since_mark=args.since_mark)
+    if not out["ingest_read"] and not args.since_mark:
         print("[cleanup] warning: could not read /platform/ingest, so copies made by the "
               "publisher (such as the face-blurred image) were not found. Start the publisher "
               "with PLATFORM_INGEST_READ_ENABLED=true before sending images.", file=sys.stderr)

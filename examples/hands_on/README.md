@@ -31,5 +31,6 @@ Each hands-on is organized in its own subdirectory and usually includes:
   - collect VLM captions from `/platform/ingest` and search them with a local LLM (Ollama)
 - `media_cleanup.py`
   - delete the images a hands-on sent to `/media/upload`, and the copies the publisher made of them (such as the face-blurred image), from the publisher's data volume
+  - `--mark` before sending and `--since-mark` afterwards delete everything the publisher stored in between, for images that are not on the PC (phone uploads, images made inside a program)
 - `c2pa_provenance`
   - sign a capture with a C2PA manifest and check a redacted Tier 2 derivative (Stage P, P0)
