@@ -118,7 +118,7 @@
     <a class="btn" href={presentHref} target="_blank" rel="noreferrer">
       /verifier/request を開く
     </a>
-    <pre>docker logs $PUB 2&gt;&amp;1 | grep seller_token_issued | tail -1</pre>
+    <pre>docker logs iw3ip-publisher 2&gt;&amp;1 | grep seller_token_issued | tail -1</pre>
   </div>
 
   <div class="step">

@@ -6,7 +6,7 @@ loop. The receiver side is unchanged — Tier 3 sees `image_url` and
 
 ```bash
 # Provider side
-python examples/hands_on/data_user_vc_tiered/provider_with_media.py \
+python3 examples/hands_on/data_user_vc_tiered/provider_with_media.py \
   --base-url http://192.168.68.53:8080
 ```
 
@@ -31,12 +31,19 @@ desired tier, claim, present a PurchaseViewerVC, fetch
 disappear per tier. Tap the URL on the receiver's browser / wallet to
 see the actual blob.
 
-## Limitations (intentional, lifted in case C)
+## Limitations (intentional)
 
-- Publisher-hosted, not content-addressed.
+- Publisher-hosted. Content-addressed storage is optional (case C
+  below).
 - No auth on the GET path: the URL itself is the only access control
   (sha256 makes it unguessable, but URL-leakage = blob-leakage).
 - Single replica: no resilience / pinning.
 
-Case C will replace the gateway with IPFS / Web3.Storage while keeping
-the same `/media/upload` shape so this script doesn't change.
+## Case C (IPFS, optional)
+
+When the publisher runs with `IPFS_API_URL` / `IPFS_GATEWAY_URL` set
+(`docker compose --profile ipfs`, see `infra/docker-compose.yml`),
+`POST /media/upload` also adds each blob to the local kubo daemon and
+returns its `cid`. The `/media/upload` shape is unchanged, so this
+script runs as is; it adds `image_cid` / `video_cid` to the event when
+the response carries a CID.

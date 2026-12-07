@@ -20,11 +20,16 @@ The programs send a `flood_risk_high` event to the local Publisher and check whe
 
 ## Recommended hands-on flow
 
-1. Start the publisher stack:
+1. Start the publisher stack (from the repository root):
 
 ```bash
-docker compose -f infra/docker-compose.yml up --build -d
+PLATFORM_INGEST_READ_ENABLED=true docker compose -f infra/docker-compose.yml up --build -d
 ```
+
+`PLATFORM_INGEST_READ_ENABLED=true` turns on `GET /platform/ingest`,
+which the hands-on page uses to see the shared events (without it the
+endpoint returns 404). It is an unauthenticated, demo-only endpoint. The
+programs themselves only call `POST /simulate/publish` and work without it.
 
 2. Register the consent:
 
@@ -60,7 +65,14 @@ Expected result:
 {"status":"denied","dataset_id":"home/event/flood_risk_high","reason":"no_matching_consent"}
 ```
 
-6. If needed, compare with the reference solution:
+6. Check what was shared (needs `PLATFORM_INGEST_READ_ENABLED=true` from step 1) and the audit log:
+
+```bash
+curl http://localhost:8080/platform/ingest
+curl http://localhost:8080/audit/logs
+```
+
+7. If needed, compare with the reference solution:
 
 ```bash
 python3 examples/hands_on/phase2_environment_disaster/answer_program.py --purpose disaster_response

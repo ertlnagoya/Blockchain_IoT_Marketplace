@@ -4,7 +4,9 @@
 
 Send a request to `/assistant/plan` while the assistant is running in `llm` mode, then verify that a structured plan is returned.
 
-This exercise is designed for the `codex/phase3-frontend-demo` branch.
+This exercise runs on the `main` branch. The hands-on page is
+[LLM planner](https://www.ertl.jp/iw3ip.github.io/hands-on/llm-planner/)
+(Japanese, with an English version on the same site).
 
 ## Files
 
@@ -19,7 +21,8 @@ This exercise is designed for the `codex/phase3-frontend-demo` branch.
 
 ## Recommended hands-on flow
 
-1. Start the assistant with the stub provider:
+1. Start the assistant with the stub provider on the host (from the
+   repository root, in the Python venv):
 
 ```bash
 ASSISTANT_PLANNER_MODE=llm \
@@ -28,11 +31,9 @@ ASSISTANT_LLM_PROVIDER=stub \
 uvicorn assistant.app.main:app --host 0.0.0.0 --port 8090
 ```
 
-Docker Compose example:
-
-```bash
-docker compose -f infra/docker-compose.yml --profile assistant up --build -d assistant
-```
+Do not use the Docker Compose `assistant` profile for this step: that
+service runs the rule-based planner, so `planner_name` is
+`rule-based-planner-v1`, not `llm-planner-stub-v1`.
 
 2. Run the problem program:
 
@@ -98,6 +99,15 @@ docker compose -f infra/docker-compose.yml --profile assistant-llm up --build -d
 
 Then run the same program again.
 
+To use an OpenAI-compatible LLM running on your PC instead, set
+`ASSISTANT_LLM_API_BASE_URL` in `.env.local` to
+`http://host.docker.internal:<port>/v1` (the container cannot reach the
+host's `localhost`; on Linux use the PC's LAN IP). A local model can take
+longer than the default `ASSISTANT_LLM_TIMEOUT_SECONDS=20`; when it does,
+the assistant falls back (see Troubleshooting), so raise the value in
+`.env.local` (for example `export ASSISTANT_LLM_TIMEOUT_SECONDS=120`) and
+start `assistant-llm` again.
+
 ## Local HTTP mock path
 
 If you want to exercise the `openai_compatible` HTTP path without a real external API:
@@ -162,12 +172,28 @@ pytest -q tests/test_phase3_llm_hands_on_program.py
 
 ## Troubleshooting
 
-- `HTTP Error 500`:
-  - check `ASSISTANT_LLM_API_KEY`
-  - check `ASSISTANT_LLM_API_BASE_URL`
-  - check `ASSISTANT_LLM_MODEL`
-- plan is returned but `planner_name` is not the LLM planner:
-  - fallback may have happened
-  - check `planner_diagnostics.code`, `planner_diagnostics.category`, `planner_diagnostics.label`, `planner_diagnostics.color_hint`, and whether the model returned valid JSON
-- `station-front` is not returned:
-  - make sure you are on branch `codex/phase3-frontend-demo`
+When the LLM API cannot be used, `/assistant/plan` does not return an error.
+It returns a plan from the rule-based fallback planner
+(`planner_name` is `rule-based-fallback-v1`) and `planner_diagnostics`
+shows `label` `Fallback`, `color_hint` `amber` and the reason. Read the
+response with `curl` to see `planner_diagnostics.error_message` (the
+programs print only `code`, `category`, `label`, `color_hint` and
+`user_message`).
+
+- `code` is `llm_provider_error` (category `provider`): the API could not be used.
+  - `missing api_key` / `missing api_base_url` / `missing model`: set
+    `ASSISTANT_LLM_API_KEY` / `ASSISTANT_LLM_API_BASE_URL` / `ASSISTANT_LLM_MODEL`
+  - `LLM API returned HTTP 401`: check `ASSISTANT_LLM_API_KEY`
+  - `LLM API returned HTTP 404` or `405`: check `ASSISTANT_LLM_API_BASE_URL`
+    (it must serve `/chat/completions`) and `ASSISTANT_LLM_MODEL`
+  - `could not reach LLM API (ConnectError)`: check the host and port of
+    `ASSISTANT_LLM_API_BASE_URL`; `(ReadTimeout)`: the model did not answer
+    within `ASSISTANT_LLM_TIMEOUT_SECONDS` (default 20)
+  - `model response is not valid JSON`: use a model that supports JSON mode
+- `code` is `llm_output_invalid` (category `validation`): the model returned
+  JSON, but the plan failed validation; `error_message` names the field or
+  the area / event / action that is not allowed.
+- `Internal Server Error` (HTTP 500) for an LLM error: the checkout is old
+  and does not fall back yet. `git pull`, then restart `uvicorn` or rebuild
+  with `--build`.
+- `station-front` is not returned: update `main` (`git pull`).

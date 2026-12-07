@@ -32,6 +32,10 @@ from pathlib import Path
 PROMPT = "Describe this image in detail."
 # YuNet face detector (opencv_zoo, MIT) shipped with the course repository.
 FACE_MODEL = Path(__file__).resolve().parents[3] / "publisher" / "models" / "face_detection_yunet_2023mar.onnx"
+# Seconds to wait for each request (cloud, local VLM, publisher); --timeout.
+# A CPU-only PC can take minutes per image, and the mock cloud waits for its
+# own Ollama call inside this time.
+DEFAULT_TIMEOUT = 600.0
 TEXT_PROMPT = (
     "The following JSON is a privacy-preserving summary of one camera "
     "frame (counts and region types only, no pixels). In two sentences, "
@@ -108,7 +112,7 @@ def redact_faces(jpeg: bytes) -> tuple[bytes, int]:
 
 
 # ---------------------------------------------------- D: meaning extraction
-def analyze_locally(publisher_url: str, jpeg: bytes) -> dict:
+def analyze_locally(publisher_url: str, jpeg: bytes, timeout: float = DEFAULT_TIMEOUT) -> dict:
     """Ask the publisher's local analyzer for the SIR (no pixels returned)."""
     boundary = uuid.uuid4().hex
     body = (
@@ -122,7 +126,7 @@ def analyze_locally(publisher_url: str, jpeg: bytes) -> dict:
         data=body,
         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
     )
-    with urllib.request.urlopen(req, timeout=60) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.load(resp)
 
 
@@ -138,7 +142,8 @@ def sir_to_text(sir: dict) -> str:
 
 
 # ----------------------------------------------------------- AI endpoints
-def ask_cloud(cloud_url: str, config: str, text: str, image: bytes | None) -> str:
+def ask_cloud(cloud_url: str, config: str, text: str, image: bytes | None,
+              timeout: float = DEFAULT_TIMEOUT) -> str:
     """Send an OpenAI-style chat request to the (mock) cloud. Returns the answer."""
     content: list[dict] = [{"type": "text", "text": text}]
     if image is not None:
@@ -150,11 +155,11 @@ def ask_cloud(cloud_url: str, config: str, text: str, image: bytes | None) -> st
         data=json.dumps(body).encode(),
         headers={"Content-Type": "application/json", "X-Exercise-Config": config},
     )
-    with urllib.request.urlopen(req, timeout=600) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.load(resp)["choices"][0]["message"]["content"].strip()
 
 
-def ask_local_vlm(ollama_url: str, model: str, image: bytes) -> str:
+def ask_local_vlm(ollama_url: str, model: str, image: bytes, timeout: float = DEFAULT_TIMEOUT) -> str:
     body = {
         "model": model,
         "prompt": PROMPT,
@@ -168,8 +173,27 @@ def ask_local_vlm(ollama_url: str, model: str, image: bytes) -> str:
         data=json.dumps(body).encode(),
         headers={"Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(req, timeout=600) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.load(resp).get("response", "").strip()
+
+
+def is_timeout(exc: BaseException) -> bool:
+    """True for a read timeout (TimeoutError) or a connect timeout (URLError)."""
+    return isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
+
+
+def try_cloud(args: argparse.Namespace, config: str, text: str, image: bytes | None) -> str:
+    """ask_cloud(), but a timeout or an error reply becomes the recorded answer
+    so the remaining configurations still run and the report is written."""
+    try:
+        return ask_cloud(args.cloud_url, config, text, image, timeout=args.timeout)
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace").strip()
+        return f"(failed: the cloud at {args.cloud_url} answered HTTP {exc.code}: {detail})"
+    except (urllib.error.URLError, OSError) as exc:
+        if is_timeout(exc):
+            return f"(failed: the cloud at {args.cloud_url} timed out after {args.timeout:g} s)"
+        raise
 
 
 # ------------------------------------------------------------------ main
@@ -194,32 +218,37 @@ def run(args: argparse.Namespace) -> list[dict]:
 
     # A: raw image to the cloud
     t = time.time()
-    answer = ask_cloud(args.cloud_url, "A", PROMPT, frame)
+    answer = try_cloud(args, "A", PROMPT, frame)
     record(log, "A raw image -> cloud VLM", args.cloud_url, PROMPT, frame, answer, time.time() - t)
 
     # B: raw image to the local VLM
     t = time.time()
     try:
-        answer = ask_local_vlm(args.ollama_url, args.ollama_model, frame)
+        answer = ask_local_vlm(args.ollama_url, args.ollama_model, frame, timeout=args.timeout)
     except (urllib.error.URLError, OSError) as exc:
-        answer = f"(skipped: local VLM not reachable at {args.ollama_url}: {exc})"
+        if is_timeout(exc):
+            answer = f"(failed: local VLM at {args.ollama_url} timed out after {args.timeout:g} s)"
+        else:
+            answer = f"(skipped: local VLM not reachable at {args.ollama_url}: {exc})"
     record(log, "B raw image -> local VLM", "local", PROMPT, frame, answer, time.time() - t)
 
     # C: blur faces on the PC, then send to the cloud
     blurred, faces = redact_faces(frame)
     (out_dir / "frame_blurred.jpg").write_bytes(blurred)
     t = time.time()
-    answer = ask_cloud(args.cloud_url, "C", PROMPT, blurred)
+    answer = try_cloud(args, "C", PROMPT, blurred)
     record(log, f"C faces blurred ({faces}) -> cloud VLM", args.cloud_url, PROMPT, blurred, answer, time.time() - t)
 
     # D: extract meaning on the PC, send text only
     try:
-        sir = analyze_locally(args.publisher_url, frame)
+        sir = analyze_locally(args.publisher_url, frame, timeout=args.timeout)
     except (urllib.error.URLError, OSError) as exc:
+        if is_timeout(exc):
+            raise SystemExit(f"publisher at {args.publisher_url} timed out after {args.timeout:g} s")
         raise SystemExit(f"publisher not reachable at {args.publisher_url}: {exc}")
     text = TEXT_PROMPT + sir_to_text(sir)
     t = time.time()
-    answer = ask_cloud(args.cloud_url, "D", text, None)
+    answer = try_cloud(args, "D", text, None)
     record(log, "D meaning (text only) -> cloud LLM", args.cloud_url, text, None, answer, time.time() - t)
 
     with open(out_dir / "outbound.jsonl", "w", encoding="utf-8") as f:
@@ -249,6 +278,8 @@ def main() -> None:
     parser.add_argument("--ollama-url", default="http://localhost:11434")
     parser.add_argument("--ollama-model", default="moondream")
     parser.add_argument("--out-dir", default="results")
+    parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, metavar="SECONDS",
+                        help=f"seconds to wait for each request (default {DEFAULT_TIMEOUT:g})")
     run(parser.parse_args())
 
 

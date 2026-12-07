@@ -57,3 +57,7 @@ home-assistant-demo/config/*
 
 # Python virtual environment used by the hands-on pages
 .venv/
+
+# Ultralytics downloads the YOLO weights into the working directory
+# (webcam-bridge/) on first run.
+webcam-bridge/yolov8*.pt

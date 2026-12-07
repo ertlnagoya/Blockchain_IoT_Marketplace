@@ -6,9 +6,12 @@ The hands-on page is [Prove where an image came from (C2PA / Stage P)](https://w
 (Japanese, with an English version on the same site).
 
 The goal of P0: sign a camera capture with a C2PA manifest, derive a Tier 2
-face-blurred image that keeps a verifiable link to the original without
+blurred image that keeps a verifiable link to the original without
 leaking it, and confirm the result with the C2PA SDK — all on one PC, with
-no publisher, chain, or camera required.
+no publisher, chain, or camera required. P0 blurs the whole image and does
+not detect faces; the publisher's face blur comes in P1 + P2. The Tier 2
+manifest still records the processing as `face_blur`, the same value the
+publisher writes.
 
 P1 and P2 run the same flow through the publisher: `/media/upload` verifies
 the manifest, the publisher signs the Tier 2 blur itself, mints a
@@ -25,7 +28,7 @@ model it came from. The third hands-on page is
 ## Files
 
 - `make_test_certs.py` — creates a private test CA, an ES256 gateway certificate and the publisher's signing certificate under `certs/`
-- `p0_sign_verify.py` — P0: signs a capture, makes the Tier 2 derivative, and runs the checks
+- `p0_sign_verify.py` — P0: signs a capture, makes the Tier 2 derivative (the whole image blurred), and runs the checks
 - `p1p2_publisher_flow.py` — P1 + P2: sends the signed capture through the publisher and checks verification, the signed Tier 2 image, the per-tier provenance, the token and the audit log
 - `p3_vlm_summary.py` — P3: follows the VLM summary a Tier 1 recipient gets back to the signed capture through the signed summary card, and checks that changed text or a changed card is caught
 - `certs/`, `out/` — generated; ignored by git (the keys are for local tests only)
@@ -259,8 +262,10 @@ all 16 checks passed:
 ```
 
 With the default `VLM_TIMEOUT_SEC=180` the first llava call timed out
-(`vlm_unavailable`). `moondream` returned an empty summary for the drawn
-scene, so no card was made.
+(`vlm_unavailable`). On CPU, set `VLM_TIMEOUT_SEC=600` as above for any
+model: the first call after the model loads takes longer than 180 s.
+With `VLM_MODEL=moondream` and `VLM_TIMEOUT_SEC=600` all 16 checks also
+passed.
 
 The summary prompt asks for generic terms such as "an adult", yet llava
 wrote "young man", and the card is still `Trusted`. The signature shows

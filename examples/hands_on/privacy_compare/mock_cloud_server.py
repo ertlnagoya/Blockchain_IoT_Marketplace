@@ -34,6 +34,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+# Seconds to wait for Ollama per request (--timeout). Keep it no longer than
+# the client's --timeout, or the client gives up first.
+DEFAULT_TIMEOUT = 600.0
 
 
 def split_messages(messages: list) -> tuple[str, list[bytes]]:
@@ -55,7 +58,8 @@ def split_messages(messages: list) -> tuple[str, list[bytes]]:
     return "\n".join(texts), images
 
 
-def ollama_generate(ollama_url: str, model: str, prompt: str, images: list[bytes]) -> str:
+def ollama_generate(ollama_url: str, model: str, prompt: str, images: list[bytes],
+                    timeout: float = DEFAULT_TIMEOUT) -> str:
     # cap the answer length so a CPU-only PC answers in a reasonable time
     body = {"model": model, "prompt": prompt, "stream": False, "options": {"num_predict": 120}}
     if images:
@@ -65,7 +69,7 @@ def ollama_generate(ollama_url: str, model: str, prompt: str, images: list[bytes
         data=json.dumps(body).encode(),
         headers={"Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(req, timeout=600) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.load(resp).get("response", "").strip()
 
 
@@ -115,7 +119,8 @@ class Recorder:
         return record
 
 
-def make_handler(recorder: Recorder, ollama_url: str | None, ollama_model: str):
+def make_handler(recorder: Recorder, ollama_url: str | None, ollama_model: str,
+                 timeout: float = DEFAULT_TIMEOUT):
     class Handler(BaseHTTPRequestHandler):
         def _send(self, status: int, payload: dict) -> None:
             data = json.dumps(payload, ensure_ascii=False).encode()
@@ -152,8 +157,11 @@ def make_handler(recorder: Recorder, ollama_url: str | None, ollama_model: str):
             started = time.time()
             if ollama_url:
                 try:
-                    answer = ollama_generate(ollama_url, ollama_model, text, images)
+                    answer = ollama_generate(ollama_url, ollama_model, text, images, timeout=timeout)
                 except Exception as exc:  # noqa: BLE001 - report and keep serving
+                    if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
+                        self._send(504, {"error": f"ollama_timeout: timed out after {timeout:g} s"})
+                        return
                     self._send(502, {"error": f"ollama_failed: {exc}"})
                     return
             else:
@@ -181,8 +189,11 @@ def make_handler(recorder: Recorder, ollama_url: str | None, ollama_model: str):
     return Handler
 
 
-def serve(port: int, out_dir: Path, ollama_url: str | None, ollama_model: str) -> ThreadingHTTPServer:
-    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(Recorder(out_dir), ollama_url, ollama_model))
+def serve(port: int, out_dir: Path, ollama_url: str | None, ollama_model: str,
+          timeout: float = DEFAULT_TIMEOUT) -> ThreadingHTTPServer:
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", port), make_handler(Recorder(out_dir), ollama_url, ollama_model, timeout)
+    )
     return server
 
 
@@ -192,8 +203,10 @@ def main() -> None:
     parser.add_argument("--out-dir", default=str(HERE / "received"))
     parser.add_argument("--ollama-url", default=None, help="forward requests to this Ollama (optional)")
     parser.add_argument("--ollama-model", default="moondream")
+    parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, metavar="SECONDS",
+                        help=f"seconds to wait for Ollama per request (default {DEFAULT_TIMEOUT:g})")
     args = parser.parse_args()
-    server = serve(args.port, Path(args.out_dir), args.ollama_url, args.ollama_model)
+    server = serve(args.port, Path(args.out_dir), args.ollama_url, args.ollama_model, args.timeout)
     mode = f"forwarding to {args.ollama_url} ({args.ollama_model})" if args.ollama_url else "canned answers"
     print(f"[cloud] mock cloud AI on http://127.0.0.1:{args.port} ({mode})", flush=True)
     print(f"[cloud] received data is saved under {args.out_dir}", flush=True)

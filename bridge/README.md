@@ -6,7 +6,10 @@ forwards each purchase to the SSI publisher so the buyer can claim a
 
 ## Status
 
-**M2 skeleton.** Not yet wired end-to-end. See the design spec at
+Milestones M2–M6 are implemented (see [Milestones](#milestones)).
+The hands-on page is
+[Marketplace VC Bridge](https://www.ertl.jp/iw3ip.github.io/hands-on/marketplace-vc-bridge/).
+See the design spec at
 [`iw3ip.github.io/docs/design/marketplace-vc-bridge-spec.md`](https://iw3ip.github.io/design/marketplace-vc-bridge-spec/)
 for the full v1/v2 architecture and milestones.
 
@@ -28,7 +31,7 @@ Merchandise.Purchase event
 v1 (encryptURI → decrypt) keeps running in parallel; bridge does **not**
 modify any on-chain state.
 
-## Layout (planned for M2)
+## Layout
 
 ```
 bridge/
@@ -42,16 +45,22 @@ bridge/
 │   ├── publisher_client.ts ← HTTP client for /marketplace/claim
 │   └── config.ts
 └── test/
-    └── listener.test.ts   ← vitest unit tests with mock Hardhat
+    └── publisher_client.test.ts ← vitest smoke test
 ```
 
 ## Environment variables
 
-| Var | Default | Meaning |
+Defaults below are the ones `infra/docker-compose.yml` sets for the
+`mv-bridge` profile. When run outside compose, `src/config.ts` falls
+back to `http://hardhat:8545` for `BRIDGE_HARDHAT_RPC` and to
+`BRIDGE_PUBLISHER_URL` for `BRIDGE_PUBLIC_PUBLISHER_URL`.
+
+| Var | Default (compose) | Meaning |
 | --- | --- | --- |
-| `BRIDGE_HARDHAT_RPC` | `http://hardhat:8545` | RPC endpoint for the local chain |
+| `BRIDGE_HARDHAT_RPC` | `http://host.docker.internal:8545` | RPC endpoint for the local chain (Hardhat runs on the host via `npx hardhat node`) |
 | `BRIDGE_IOT_MARKET_ADDRESS` | (required) | `IoTMarket` contract address; bridge enumerates Merchandise from it |
-| `BRIDGE_PUBLISHER_URL` | `http://publisher:8080` | publisher base URL |
+| `BRIDGE_PUBLISHER_URL` | `http://publisher:8080` | publisher base URL (container network) |
+| `BRIDGE_PUBLIC_PUBLISHER_URL` | `http://host.docker.internal:8080` | publisher URL the wallet (phone) can reach, e.g. `http://<LAN IP>:8080`; forwarded to `/marketplace/claim` so the OID4VCI deeplink is reachable from the phone |
 | `BRIDGE_DATASET_DEFAULT` | `home/env/temperature` | fallback `dataset_id` if Merchandise has none |
 
 ## Milestones
@@ -59,13 +68,13 @@ bridge/
 | ID | Status |
 | --- | --- |
 | M1: design spec | in review |
-| M2: this skeleton + Purchase event → claim API | **here** |
-| M3: PurchaseViewerVC + eth↔did binding | not started |
-| M4: `/platform/data?merchandise=<addr>` + tests | not started |
-| M5: iot-market-ui post-purchase delivery | not started |
-| M6: hands-on docs | not started |
+| M2: this service + Purchase event → claim API | done |
+| M3: PurchaseViewerVC + eth↔did binding | done (`tests/test_marketplace_purchase_vc.py`) |
+| M4: `/platform/data?merchandise=<addr>` + tests | done (`tests/test_marketplace_data_lookup.py`) |
+| M5: iot-market-ui post-purchase delivery | done (`iot-market-ui/src/routes/purchased/[txHash]/`) |
+| M6: hands-on docs | done ([Marketplace VC Bridge](https://www.ertl.jp/iw3ip.github.io/hands-on/marketplace-vc-bridge/)) |
 
-## Running (once M2 lands)
+## Running
 
 ```bash
 docker compose -f infra/docker-compose.yml --profile mv-bridge up --build
