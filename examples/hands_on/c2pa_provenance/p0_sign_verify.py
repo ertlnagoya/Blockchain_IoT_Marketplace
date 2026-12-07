@@ -7,9 +7,9 @@ end to end on one machine:
    manifest carrying the ``jp.ertl.iw3ip.*`` custom assertions.
 2. Validate it without and with the test CA as a trust anchor
    (expected: ``Valid`` with ``signingCredential.untrusted``, then ``Trusted``).
-3. Make a Tier 2 face-blurred derivative that references the capture as a
-   ``parentOf`` ingredient and redacts the capture's thumbnail, camera and
-   sensor assertions.
+3. Make a Tier 2 derivative (P0 blurs the whole image; it does not detect
+   faces) that references the capture as a ``parentOf`` ingredient and
+   redacts the capture's thumbnail, camera and sensor assertions.
 4. Confirm the redacted assertions are really gone and the derivative is
    still ``Trusted``, and that the camera ID does not reach Tier 2 through
    the capture title or the signer certificate, which cannot be redacted.
@@ -194,7 +194,9 @@ def main() -> int:
     checks.expect({"jp.ertl.iw3ip.capture", "jp.ertl.iw3ip.sensor"} <= set(cap_labels),
                   "custom assertions are in the capture manifest", ", ".join(cap_labels))
 
-    # 3. Tier 2 derivative (spec §5.3)
+    # 3. Tier 2 derivative (spec §5.3). P0 blurs the whole image instead of
+    # detecting faces; the manifest still records kind "face_blur", the
+    # value the publisher (c2pa_provenance.sign_tier2) and the spec use.
     blurred = Image.open(io.BytesIO(capture)).convert("RGB").filter(ImageFilter.GaussianBlur(12))
     redactions = [f"self#jumbf=/c2pa/{cap_label}/c2pa.assertions/{lab}" for lab in REDACT_LABELS]
     derived_def = {

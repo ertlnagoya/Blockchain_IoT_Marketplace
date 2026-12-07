@@ -113,7 +113,13 @@ export async function startListener(opts: ListenerOptions): Promise<() => void> 
         cursor = head;
       }
     } catch (e) {
-      log(`bridge: poll error: ${(e as Error).message}`);
+      // Some errors (e.g. ECONNREFUSED wrapped in an AggregateError)
+      // carry an empty message; fall back to the code or String(e).
+      const err = e as { code?: unknown; message?: unknown } | undefined;
+      const detail =
+        [err?.code, err?.message].filter((v) => v !== undefined && v !== "").join(" ") ||
+        String(e);
+      log(`bridge: poll error: ${detail}`);
     } finally {
       if (!stopped) setTimeout(tick, pollMs);
     }

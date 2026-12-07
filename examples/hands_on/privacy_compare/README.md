@@ -42,6 +42,9 @@ realistic answers; without it, it returns a canned answer.
   docker exec iw3ip-ollama ollama pull moondream
   ```
 
+  If `docker run` fails because the container `iw3ip-ollama` already exists,
+  start it instead: `docker start iw3ip-ollama`.
+
 - The publisher running on `http://localhost:8080` (for config D's
   `/semantic/analyze`). Start it with `SEMANTIC_ANALYZER_BACKEND=vision` to use
   the OpenCV analyzer; the default analyzer returns a fixed mock result.
@@ -66,6 +69,14 @@ Outputs:
 
 With a CPU-only PC the local model takes from several seconds to a few minutes
 per request. Answers are capped at 120 tokens.
+
+Each request waits up to 600 s. Change this with `--timeout SECONDS` on
+both programs (keep the mock server's value no longer than
+`answer_program.py`'s, since the mock waits for Ollama inside the client's
+request). A request that times out does not stop the run: its row in
+`outbound.jsonl` and `report.md` says `timed out after N s` (an error reply
+from the mock, such as HTTP 504 when its Ollama call timed out, is recorded
+the same way), and the other configurations still run.
 
 ## Safety
 
