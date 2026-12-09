@@ -228,3 +228,43 @@ def test_problem_program_stops_before_asking_ollama_while_todos_are_empty(monkey
         with pytest.raises(SystemExit) as exc:
             problem.main()
         assert str(exc.value).startswith("[todo] TODO")
+
+
+def _picked_event(ids, picked=""):
+    return {"summary": "s", "reason": "r", "unconfirmed": [], "picked_up_image_id": picked,
+            "evidence": [{"image_id": i, "time_offset_sec": next(
+                r["time_offset_sec"] for r in RECORDS if r["image_id"] == i), "observation": "o"}
+                for i in ids]}
+
+
+def test_check_consistency_applies_the_u2_exclusion_rule():
+    ids = [r["image_id"] for r in RECORDS]
+    first, later = ids[1], ids[-1]
+    picked_but_kept = {"included_events": [_picked_event([first], later)], "excluded_events": []}
+    assert any("U2 should exclude" in p
+               for p in answer.check_consistency(RECORDS, picked_but_kept, "U2"))
+    # U1 keeps picked-up events, so the same answer is fine there.
+    assert answer.check_consistency(RECORDS, picked_but_kept, "U1") == []
+    excluded_without_reason = {"included_events": [], "excluded_events": [_picked_event([first])]}
+    assert answer.check_consistency(RECORDS, excluded_without_reason, "U2")
+    good = {"included_events": [_picked_event([first])], "excluded_events": [_picked_event([first], later)]}
+    assert answer.check_consistency(RECORDS, good, "U2") == []
+    unknown = {"included_events": [_picked_event([first], "obs_9999")], "excluded_events": []}
+    assert "not in the record" in answer.check_consistency(RECORDS, unknown, "U1")[0]
+    before = {"included_events": [_picked_event([later], first)], "excluded_events": []}
+    assert "before" in answer.check_consistency(RECORDS, before, "U1")[0]
+
+
+def test_events_schema_asks_for_picked_up_image_id():
+    item = answer.EVENTS_SCHEMA["properties"]["included_events"]["items"]
+    assert "picked_up_image_id" in item["required"]
+
+
+def test_shrink_scales_wide_frames_only():
+    np = pytest.importorskip("numpy")
+    cv2 = pytest.importorskip("cv2")
+    wide = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    assert answer.shrink(wide, 640, cv2).shape == (360, 640, 3)
+    assert answer.shrink(wide, 0, cv2).shape == wide.shape
+    small = np.zeros((240, 320, 3), dtype=np.uint8)
+    assert answer.shrink(small, 640, cv2) is small
