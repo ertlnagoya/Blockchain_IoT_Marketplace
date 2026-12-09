@@ -139,6 +139,14 @@ was picked up later, or `""`. For `U2`, an event with a pick-up must be in
 webcam trial the LLM kept an event in `included_events` although its own
 evidence said the object was picked up afterwards; this is the kind of
 mistake a program can catch without knowing what really happened.
+With these changes, the same webcam record and the same question (full
+captions, `U2`, `S3`) gave a different answer: the iPhone left on the
+desk in `included_events`, and the screwdriver in `excluded_events` as
+"may have been picked up". `check` flagged the latter, because no record
+shows the pick-up. The answer also wrote in `unconfirmed` that the
+actions were guesses, instead of repeating "opening the iPhone" from the
+captions. One run is not enough to call it more stable; the question
+took 53 minutes on a busy PC.
 
 Compare with `answer_program.py`. The tests in
 `tests/test_vlm_caption_search.py` cover the reference functions.
