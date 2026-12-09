@@ -579,9 +579,10 @@ def score_events(answer: dict, key: dict) -> dict:
 def shrink(frame, max_width: int, cv2):
     """Scale a frame down to max_width pixels wide (0 = keep the size).
 
-    A webcam often gives 1920x1080. moondream looks at a small image
-    anyway, but the publisher blurs, stores and sends the full frame,
-    and on a busy PC a 1920x1080 frame went past the 180 s VLM timeout.
+    A webcam often gives 1920x1080, and the publisher blurs, stores and
+    sends the whole frame. In a trial moondream gave the same caption for
+    a photo at 1920x1080 and at 640x360; the files got 6-7 times smaller,
+    the time per image did not clearly change.
     """
     height, width = frame.shape[:2]
     if max_width <= 0 or width <= max_width:

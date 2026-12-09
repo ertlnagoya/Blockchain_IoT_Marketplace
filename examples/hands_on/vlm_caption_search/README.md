@@ -103,10 +103,13 @@ python3 answer_program.py cleanup --images frames --media records_media.json
 rm -rf frames records.json records_files.json records_media.json results
 ```
 
-`capture` scales the frames down to 640 pixels wide. A webcam often
-gives 1920×1080; the publisher blurs, stores and sends the whole frame,
-and on a busy PC such frames went past the publisher's 180 s VLM
-timeout and came back with an empty caption.
+`capture` scales the frames down to 640 pixels wide, because a webcam
+often gives 1920×1080 and the publisher blurs, stores and sends the
+whole frame. In a trial, one photo at 1920×1080 (450 KB) and the same
+photo at 640×360 (68 KB) got the same `moondream` caption, word for
+word. The time per image did not clearly change (370–580 s against
+430–470 s on a PC under heavy load), so do not expect a shorter
+`build`; the smaller files are what you gain.
 
 `build` publishes each image once; to rebuild `records.json` from rows already in the
 publisher (for example with `--field description_summary`), add
