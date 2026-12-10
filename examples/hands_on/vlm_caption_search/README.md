@@ -39,17 +39,17 @@ several observations.
      │  search / events ── POST http://localhost:11434/api/chat
      │                      (system + question + records, format = JSON Schema)
      ▼
- answer JSON ── check (IDs exist? times match? in order?) ── score (sample only)
+ answer JSON ── check (IDs exist? times match? in order? contradictions?) ── score (sample only)
 ```
 
 | Sub-command | What it does |
 |---|---|
-| `capture` | take `--count` webcam frames every `--interval-sec` seconds into `--out-dir` (needs OpenCV: `pip install "opencv-python<5"` in the venv) |
+| `capture` | take `--count` webcam frames every `--interval-sec` seconds into `--out-dir`, scaled down to `--max-width` pixels (default 640; `0` keeps the camera's size; needs OpenCV: `pip install "opencv-python<5"` in the venv) |
 | `build` | publish each image, read `/platform/ingest`, write `records.json`, `records_files.json` (image_id → file) and `records_media.json` (every media file the publisher stored for the images) |
 | `search` | single-image search; the answer is `{"matched_ids": [...], "reason": "..."}` |
 | `events` | event search; `--system S1`, `S2` or `S3`, `--question U1`, `U2` or your own text |
 | `attributes` | (section 4) ask a vision LLM for the category, colour, size and place of the objects in each image and write `records_attr.json` |
-| `check` | mechanical check of a saved answer |
+| `check` | mechanical check of a saved answer (also run by `search` and `events`) |
 | `score` | compare a saved event answer with `ground_truth_sample.json` |
 | `cleanup` | delete the images and the publisher's copies of them (such as the face-blurred image) from the publisher's media store |
 
@@ -103,6 +103,14 @@ python3 answer_program.py cleanup --images frames --media records_media.json
 rm -rf frames records.json records_files.json records_media.json results
 ```
 
+`capture` scales the frames down to 640 pixels wide, because a webcam
+often gives 1920×1080 and the publisher blurs, stores and sends the
+whole frame. In a trial, one photo at 1920×1080 (450 KB) and the same
+photo at 640×360 (68 KB) got the same `moondream` caption, word for
+word. The time per image did not clearly change (370–580 s against
+430–470 s on a PC under heavy load), so do not expect a shorter
+`build`; the smaller files are what you gain.
+
 `build` publishes each image once; to rebuild `records.json` from rows already in the
 publisher (for example with `--field description_summary`), add
 `--skip-publish`.
@@ -123,6 +131,22 @@ before asking Ollama.
 python3 problem_program.py search --question "傘が写っていると説明されている画像の ID をすべて返してください。"
 python3 problem_program.py check --result results/u1_s2.json
 ```
+
+`check` in `answer_program.py` also looks for one kind of contradiction.
+Each event carries `picked_up_image_id`: the record in which the object
+was picked up later, or `""`. For `U2`, an event with a pick-up must be in
+`excluded_events`, and an excluded event must name its pick-up. In a
+webcam trial the LLM kept an event in `included_events` although its own
+evidence said the object was picked up afterwards; this is the kind of
+mistake a program can catch without knowing what really happened.
+With these changes, the same webcam record and the same question (full
+captions, `U2`, `S3`) gave a different answer: the iPhone left on the
+desk in `included_events`, and the screwdriver in `excluded_events` as
+"may have been picked up". `check` flagged the latter, because no record
+shows the pick-up. The answer also wrote in `unconfirmed` that the
+actions were guesses, instead of repeating "opening the iPhone" from the
+captions. One run is not enough to call it more stable; the question
+took 53 minutes on a busy PC.
 
 Compare with `answer_program.py`. The tests in
 `tests/test_vlm_caption_search.py` cover the reference functions.
