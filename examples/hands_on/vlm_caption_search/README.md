@@ -145,8 +145,19 @@ desk in `included_events`, and the screwdriver in `excluded_events` as
 "may have been picked up". `check` flagged the latter, because no record
 shows the pick-up. The answer also wrote in `unconfirmed` that the
 actions were guesses, instead of repeating "opening the iPhone" from the
-captions. One run is not enough to call it more stable; the question
-took 53 minutes on a busy PC.
+captions. The same question asked again gives the same answer (the
+program sends `temperature` 0 and `seed` 0), so what varies is the answer
+across records and rules.
+
+Over the eight combinations (full / summary × U1 / U2 × S2 / S3), U2 × S3
+became right for both kinds of caption, but U2 × S2 put the screwdriver in
+both `included_events` and `excluded_events`. The LLM also left
+`picked_up_image_id` empty in all eight answers, so every excluded event
+was flagged. After the U2 question itself asked for
+`picked_up_image_id`, the LLM filled it in for every excluded event (4 of
+4). The answers still contradicted themselves in ways `check` cannot see:
+the same object kept and excluded, or the wrong object named as picked
+up. Read the answers; a passing `check` is not a correct answer.
 
 Compare with `answer_program.py`. The tests in
 `tests/test_vlm_caption_search.py` cover the reference functions.
