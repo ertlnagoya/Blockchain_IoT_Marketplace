@@ -208,6 +208,18 @@ names it found the event but misread `held`. On 5 synthetic frames,
 `attributes` itself wrote one red box as "medium / container" and then
 "small / tableware". Neither change brings back what the captions lost.
 
+The publisher's full prompt for `moondream` asks for "visible names,
+brands, and locations". In a second webcam trial (12 frames: a
+screwdriver and a phone put down, then the screwdriver taken), captions
+from this prompt said twice that someone was doing something that the
+frames do not show ("using a screwdriver to open the phone"). A prompt
+that asked only for what is visible, and not for actions, made one such
+claim and kept the names (Raspberry Pi, iPhone). But the search answers
+were no better: over U1 / U2 × S2 / S3, neither prompt gave a fully
+right answer, because no caption from either prompt mentions the
+screwdriver in the frame where it is taken. The publisher's prompt is
+left as it is, since other hands-on pages read `description_full` too.
+
 ## 5. Going further
 
 - Add a question of your own (for example, "someone was there for more
