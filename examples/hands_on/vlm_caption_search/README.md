@@ -145,8 +145,20 @@ desk in `included_events`, and the screwdriver in `excluded_events` as
 "may have been picked up". `check` flagged the latter, because no record
 shows the pick-up. The answer also wrote in `unconfirmed` that the
 actions were guesses, instead of repeating "opening the iPhone" from the
-captions. One run is not enough to call it more stable; the question
-took 53 minutes on a busy PC.
+captions. The same question asked again gives the same answer (the
+program sends `temperature` 0 and `seed` 0), so what varies is the answer
+across records and rules.
+
+Over the eight combinations (full / summary × U1 / U2 × S2 / S3), U2 × S3
+became right for both kinds of caption, but U2 × S2 put the screwdriver in
+both `included_events` and `excluded_events`. The LLM also left
+`picked_up_image_id` empty in all eight answers, so every excluded event
+was flagged. After the U2 question itself asked for
+`picked_up_image_id`, the LLM filled it in more often (in 5 of 8
+answers with an excluded event, over two webcam records), but not
+always, and once with the wrong record. The answers still contradicted themselves in ways `check` cannot see:
+the same object kept and excluded, or the wrong object named as picked
+up. Read the answers; a passing `check` is not a correct answer.
 
 Compare with `answer_program.py`. The tests in
 `tests/test_vlm_caption_search.py` cover the reference functions.
@@ -195,6 +207,18 @@ linked iPod, mouse and box as one object and said the names differ.
 names it found the event but misread `held`. On 5 synthetic frames,
 `attributes` itself wrote one red box as "medium / container" and then
 "small / tableware". Neither change brings back what the captions lost.
+
+The publisher's full prompt for `moondream` asks for "visible names,
+brands, and locations". In a second webcam trial (12 frames: a
+screwdriver and a phone put down, then the screwdriver taken), captions
+from this prompt said twice that someone was doing something that the
+frames do not show ("using a screwdriver to open the phone"). A prompt
+that asked only for what is visible, and not for actions, made one such
+claim and kept the names (Raspberry Pi, iPhone). But the search answers
+were no better: over U1 / U2 × S2 / S3, neither prompt gave a fully
+right answer, because no caption from either prompt mentions the
+screwdriver in the frame where it is taken. The publisher's prompt is
+left as it is, since other hands-on pages read `description_full` too.
 
 ## 5. Going further
 
