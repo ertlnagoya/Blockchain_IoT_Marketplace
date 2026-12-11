@@ -154,8 +154,9 @@ became right for both kinds of caption, but U2 × S2 put the screwdriver in
 both `included_events` and `excluded_events`. The LLM also left
 `picked_up_image_id` empty in all eight answers, so every excluded event
 was flagged. After the U2 question itself asked for
-`picked_up_image_id`, the LLM filled it in for every excluded event (4 of
-4). The answers still contradicted themselves in ways `check` cannot see:
+`picked_up_image_id`, the LLM filled it in more often (in 5 of 8
+answers with an excluded event, over two webcam records), but not
+always, and once with the wrong record. The answers still contradicted themselves in ways `check` cannot see:
 the same object kept and excluded, or the wrong object named as picked
 up. Read the answers; a passing `check` is not a correct answer.
 
