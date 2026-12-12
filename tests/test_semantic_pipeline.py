@@ -427,22 +427,60 @@ def test_analyzer_from_settings_vision_returns_vision():
 # ---------- HTTP routes /semantic/* ----------
 
 
-def _semantic_test_app():
+_DS = "home/camera/frames"
+
+
+def _semantic_test_app(audit_repo=None):
     """Build a minimal FastAPI app exposing /semantic/* without
     pulling in the full publisher (which needs SSI keys, mqtt, …).
-    Tests can hit it via TestClient without external deps."""
+    Tests can hit it via TestClient without external deps.
+
+    ``app.state.ssi`` is the token store and ``app.state.media_dir``
+    the media store the routes read from."""
+    import tempfile
+
     from fastapi import FastAPI
     from publisher.app.semantic_routes import build_router
+    from publisher.app.ssi.state import SSIStateStore
 
+    ssi = SSIStateStore()
+    media_dir = tempfile.mkdtemp(prefix="semantic-media-")
     app = FastAPI()
     app.include_router(
         build_router(
             analyzer=MockSemanticAnalyzer(),
             policy_engine=TrustPolicyEngine(),
             renderer=TrustAwareRenderer(),
+            ssi_state=ssi,
+            media_store_path=media_dir,
+            audit_repo=audit_repo,
         )
     )
+    app.state.ssi = ssi
+    app.state.media_dir = media_dir
     return app
+
+
+def _seller_headers(app) -> dict[str, str]:
+    st = app.state.ssi.create_seller_token(seller_did="did:example:seller", licensed_datasets=[_DS])
+    return {"Authorization": f"Bearer {st.token}"}
+
+
+def _viewer_headers(app, allowed_views, dataset_id=_DS) -> dict[str, str]:
+    vt = app.state.ssi.create_viewer_token(
+        dataset_id=dataset_id, holder_did="did:example:viewer", allowed_views=allowed_views
+    )
+    return {"Authorization": f"Bearer {vt.token}"}
+
+
+def _put_media(app, body: bytes = b"\xff\xd8fake-jpeg", ext: str = ".jpg") -> str:
+    """Write a file into the test media store, return its /media URL."""
+    import hashlib
+    from pathlib import Path
+
+    sha = hashlib.sha256(body).hexdigest()
+    (Path(app.state.media_dir) / f"{sha}{ext}").write_bytes(body)
+    return f"http://publisher.example/media/{sha}{ext}"
 
 
 def test_semantic_analyze_route_returns_sir_json():
@@ -470,12 +508,14 @@ def test_semantic_render_route_low_trust_returns_no_image():
     low-trust caller passing image_url gets text-only back."""
     from fastapi.testclient import TestClient
 
-    client = TestClient(_semantic_test_app())
+    app = _semantic_test_app()
+    client = TestClient(app)
     sir = MockSemanticAnalyzer().analyze(
         image_bytes=b"sample", source_device_id="iphone-test"
     )
     r = client.post(
         "/semantic/render",
+        headers=_seller_headers(app),
         json={
             "trust_level": "low",
             "sir": sir.model_dump(mode="json"),
@@ -493,9 +533,11 @@ def test_semantic_render_route_low_trust_returns_no_image():
 def test_semantic_render_route_unknown_trust_collapses_to_anonymous():
     from fastapi.testclient import TestClient
 
-    client = TestClient(_semantic_test_app())
+    app = _semantic_test_app()
+    client = TestClient(app)
     r = client.post(
         "/semantic/render",
+        headers=_seller_headers(app),
         json={
             "trust_level": "this-tier-does-not-exist",
             "sir": MockSemanticAnalyzer()
@@ -508,22 +550,24 @@ def test_semantic_render_route_unknown_trust_collapses_to_anonymous():
     assert "image_b64" not in body
 
 
-def test_semantic_render_url_route_falls_through_on_fetch_failure():
-    """One-shot helper for /viewer: when the URL fetch fails, return a
-    trust-aware text-only response (never raw bytes)."""
+def test_semantic_render_url_route_falls_through_on_missing_media():
+    """One-shot helper for /viewer: when the media file is missing,
+    return a trust-aware text-only response (never raw bytes)."""
     from fastapi.testclient import TestClient
 
-    client = TestClient(_semantic_test_app())
+    app = _semantic_test_app()
+    client = TestClient(app)
     r = client.post(
         "/semantic/render_url",
+        headers=_viewer_headers(app, ["event", "image"]),
         json={
-            "trust_level": "medium",
-            "image_url": "http://localhost:1/does-not-exist.jpg",
+            "dataset_id": _DS,
+            "image_url": "/media/" + "0" * 64 + ".jpg",
         },
     )
     assert r.status_code == 200, r.text
     body = r.json()
-    # Fetch failed -> empty SIR with privacy_risk_score=1.0 strips
+    # Missing file -> empty SIR with privacy_risk_score=1.0 strips
     # all image kinds at MEDIUM. Text affordances remain.
     assert "image_b64" not in body
     assert body["trust_level"] == "medium"
@@ -532,10 +576,155 @@ def test_semantic_render_url_route_falls_through_on_fetch_failure():
 def test_semantic_render_url_requires_image_url():
     from fastapi.testclient import TestClient
 
-    client = TestClient(_semantic_test_app())
-    r = client.post("/semantic/render_url", json={"trust_level": "medium", "image_url": ""})
+    app = _semantic_test_app()
+    client = TestClient(app)
+    r = client.post(
+        "/semantic/render_url",
+        headers=_viewer_headers(app, ["event", "image"]),
+        json={"dataset_id": _DS, "image_url": ""},
+    )
     assert r.status_code == 400
     assert "image_url_required" in r.text
+
+
+@pytest.mark.parametrize(
+    "image_url",
+    [
+        "http://169.254.169.254/latest/meta-data/",
+        "http://localhost:6379/",
+        "file:///etc/passwd",
+        "http://publisher.example/media/../../etc/passwd",
+        "http://publisher.example/media/" + "a" * 64 + ".mp4",
+        "http://publisher.example/media/" + "a" * 64 + ".svg",
+        "http://publisher.example/ipfs/QmSomething",
+    ],
+)
+def test_semantic_routes_refuse_urls_outside_media_store(image_url):
+    """Neither route makes an HTTP request for image_url; anything
+    that is not /media/<sha256>.<image ext> is refused (SSRF)."""
+    from fastapi.testclient import TestClient
+
+    app = _semantic_test_app()
+    client = TestClient(app)
+    r = client.post(
+        "/semantic/render_url",
+        headers=_viewer_headers(app, ["event", "image"]),
+        json={"dataset_id": _DS, "image_url": image_url},
+    )
+    assert r.status_code == 400, r.text
+    assert "image_url_not_local_media" in r.text
+
+    sir = MockSemanticAnalyzer().analyze(image_bytes=b"x", source_device_id="d")
+    r = client.post(
+        "/semantic/render",
+        headers=_seller_headers(app),
+        json={"trust_level": "owner", "sir": sir.model_dump(mode="json"), "image_url": image_url},
+    )
+    assert r.status_code == 400, r.text
+    assert "image_url_not_local_media" in r.text
+
+
+def test_semantic_render_url_reads_local_media_without_network():
+    """A /media URL is served from disk whatever its host says (the
+    host here does not resolve); the module has no HTTP client."""
+    from fastapi.testclient import TestClient
+    from publisher.app import semantic_routes
+
+    assert "httpx" not in vars(semantic_routes)
+    app = _semantic_test_app()
+    client = TestClient(app)
+    url = _put_media(app)
+    r = client.post(
+        "/semantic/render_url",
+        headers=_viewer_headers(app, ["event", "image"]),
+        json={"dataset_id": _DS, "image_url": url},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["trust_level"] == "medium"
+    # The mock analyzer ran on the frame read from disk and found
+    # regions to mask. A missing file would instead give an empty SIR
+    # ("high_risk_score ... image kinds dropped").
+    assert "masking" in body["rationale"]
+
+
+@pytest.mark.parametrize("route", ["/semantic/render", "/semantic/render_url"])
+@pytest.mark.parametrize(
+    "headers",
+    [{}, {"Authorization": "Basic abc"}, {"Authorization": "Bearer not-a-token"}],
+)
+def test_semantic_render_routes_require_a_token(route, headers):
+    from fastapi.testclient import TestClient
+
+    client = TestClient(_semantic_test_app())
+    sir = MockSemanticAnalyzer().analyze(image_bytes=b"x", source_device_id="d")
+    body = (
+        {"trust_level": "owner", "sir": sir.model_dump(mode="json")}
+        if route == "/semantic/render"
+        else {"dataset_id": _DS, "image_url": "/media/" + "0" * 64 + ".jpg"}
+    )
+    r = client.post(route, headers=headers, json=body)
+    assert r.status_code == 401, r.text
+
+
+def test_semantic_render_url_trust_comes_from_token_not_body():
+    """A viewer whose token allows image (MEDIUM) cannot ask for
+    owner; a lower request is honoured."""
+    from fastapi.testclient import TestClient
+
+    app = _semantic_test_app()
+    client = TestClient(app)
+    headers = _viewer_headers(app, ["event", "image"])
+    url = "/media/" + "0" * 64 + ".jpg"
+    r = client.post(
+        "/semantic/render_url",
+        headers=headers,
+        json={"dataset_id": _DS, "image_url": url, "trust_level": "owner"},
+    )
+    assert r.json()["trust_level"] == "medium"
+    r = client.post(
+        "/semantic/render_url",
+        headers=headers,
+        json={"dataset_id": _DS, "image_url": url, "trust_level": "low"},
+    )
+    assert r.json()["trust_level"] == "low"
+    # Event-only token -> anonymous, whatever the body says.
+    r = client.post(
+        "/semantic/render_url",
+        headers=_viewer_headers(app, ["event"]),
+        json={"dataset_id": _DS, "image_url": url, "trust_level": "high"},
+    )
+    assert r.json()["trust_level"] == "anonymous"
+
+
+def test_semantic_render_url_rejects_token_for_other_dataset():
+    from fastapi.testclient import TestClient
+
+    app = _semantic_test_app()
+    client = TestClient(app)
+    r = client.post(
+        "/semantic/render_url",
+        headers=_viewer_headers(app, ["event", "image"], dataset_id="other/dataset"),
+        json={"dataset_id": _DS, "image_url": "/media/" + "0" * 64 + ".jpg"},
+    )
+    assert r.status_code == 403
+    assert "viewer_token_dataset_mismatch" in r.text
+
+
+def test_semantic_render_url_does_not_count_as_a_data_read():
+    from fastapi.testclient import TestClient
+
+    app = _semantic_test_app()
+    client = TestClient(app)
+    vt = app.state.ssi.create_viewer_token(
+        dataset_id=_DS, holder_did=None, allowed_views=["event", "image"]
+    )
+    client.post(
+        "/semantic/render_url",
+        headers={"Authorization": f"Bearer {vt.token}"},
+        json={"dataset_id": _DS, "image_url": "/media/" + "0" * 64 + ".jpg"},
+    )
+    assert vt.read_count == 0
 
 
 # ---------- audit log hook ----------
@@ -544,21 +733,10 @@ def test_semantic_render_url_requires_image_url():
 def _semantic_test_app_with_audit(tmp_path):
     """Variant that wires a SQLite audit repo so we can inspect what
     rows the routes write."""
-    from fastapi import FastAPI
-    from publisher.app.semantic_routes import build_router
     from audit.repository import SQLiteAuditRepository
 
     repo = SQLiteAuditRepository(str(tmp_path / "audit.db"))
-    app = FastAPI()
-    app.include_router(
-        build_router(
-            analyzer=MockSemanticAnalyzer(),
-            policy_engine=TrustPolicyEngine(),
-            renderer=TrustAwareRenderer(),
-            audit_repo=repo,
-        )
-    )
-    return app, repo
+    return _semantic_test_app(audit_repo=repo), repo
 
 
 def test_audit_log_written_for_owner_render(tmp_path):
@@ -571,6 +749,7 @@ def test_audit_log_written_for_owner_render(tmp_path):
     sir = MockSemanticAnalyzer().analyze(image_bytes=b"x", source_device_id="iphone-test")
     r = client.post(
         "/semantic/render",
+        headers=_seller_headers(app),
         json={
             "trust_level": "owner",
             "sir": sir.model_dump(mode="json"),
@@ -597,6 +776,7 @@ def test_audit_log_skipped_for_anonymous_text_only(tmp_path):
     sir = MockSemanticAnalyzer().analyze(image_bytes=b"x", source_device_id="iphone-test")
     r = client.post(
         "/semantic/render",
+        headers=_seller_headers(app),
         json={"trust_level": "anonymous", "sir": sir.model_dump(mode="json")},
     )
     assert r.status_code == 200
@@ -622,6 +802,7 @@ def test_audit_log_records_image_served_flag_distinctly(tmp_path):
     sir = MockSemanticAnalyzer().analyze(image_bytes=b"x", source_device_id="iphone-test")
     client.post(
         "/semantic/render",
+        headers=_seller_headers(app),
         json={"trust_level": "medium", "sir": sir.model_dump(mode="json")},
     )
     rows = [r for r in repo.list_recent(limit=10) if r["raw_topic"] == "semantic/render"]

@@ -12,12 +12,26 @@ Two endpoints:
 
 * ``POST /semantic/render``
     Body: ``{ "trust_level": "anonymous|...", "sir": {...},
-              "image_url": "..." }``. The publisher fetches
-    ``image_url`` from its own /media/<sha>.<ext> store, runs the
-    trust-aware renderer, and ships the resulting payload (text +
-    optional masked image bytes inline as base64). For low-trust
-    viewers no image bytes are attached at all -- the renderer
-    enforces fail-closed regardless of what the caller asked for.
+              "image_url": "..." }``. Bearer SellerToken required: the
+    /provider page uses it to preview its own upload at every trust
+    level. The publisher reads ``image_url`` from its own
+    /media/<sha>.<ext> store, runs the trust-aware renderer, and ships
+    the resulting payload (text + optional masked image bytes inline
+    as base64). For low-trust viewers no image bytes are attached at
+    all -- the renderer enforces fail-closed regardless of what the
+    caller asked for.
+
+* ``POST /semantic/render_url``
+    Body: ``{ "dataset_id": "...", "image_url": "...",
+              "trust_level": "..." }``. Bearer ViewerToken for that
+    dataset required. The trust level is derived on the server from
+    the token's ``allowed_views``; ``trust_level`` in the body can
+    only lower it.
+
+Neither route makes an HTTP request for ``image_url``. Only a path of
+the form ``/media/<sha256>.<ext>`` is accepted, and the file is read
+straight from the media store, so the routes cannot be used to reach
+other hosts or internal services (SSRF).
 
 Both endpoints stay deliberately minimal: in production the actual
 viewer route (`/viewer`) calls into the same renderer directly with
@@ -33,13 +47,14 @@ unsidesteppable.
 """
 from __future__ import annotations
 
-import base64
 import logging
+import re
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
-import httpx
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, Header, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from audit.models import AuditLogRecord
@@ -52,11 +67,100 @@ from publisher.app.sir_models import (
     SemanticIntermediateRepresentation,
     ViewerTrustLevel,
 )
+from publisher.app.ssi.state import SSIStateStore
 from publisher.app.trust_aware_renderer import RenderedOutput, TrustAwareRenderer
 from publisher.app.trust_policy import OutputKind, TrustPolicyEngine
 
 
 logger = logging.getLogger(__name__)
+
+
+# Only images the renderer can work with. Video and SVG are refused.
+_IMAGE_CONTENT_TYPES = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+}
+_MEDIA_PATH_RE = re.compile(r"^/media/([0-9a-f]{64})(\.[a-z0-9]+)$")
+
+_TRUST_ORDER = [
+    ViewerTrustLevel.ANONYMOUS,
+    ViewerTrustLevel.LOW,
+    ViewerTrustLevel.MEDIUM,
+    ViewerTrustLevel.HIGH,
+    ViewerTrustLevel.OWNER,
+    ViewerTrustLevel.ADMIN,
+]
+
+
+def trust_from_allowed_views(allowed_views: list[str]) -> ViewerTrustLevel:
+    """Map a ViewerToken's allowed_views to a trust level. Same table
+    as /viewer's deriveTrustLevel(); unknown labels -> ANONYMOUS."""
+    v = set(allowed_views or [])
+    if "video" in v:
+        return ViewerTrustLevel.HIGH
+    if "image" in v or "image_redacted" in v:
+        return ViewerTrustLevel.MEDIUM
+    if "description_summary" in v or "description_full" in v:
+        return ViewerTrustLevel.LOW
+    return ViewerTrustLevel.ANONYMOUS
+
+
+def _lower_trust(granted: ViewerTrustLevel, requested: Optional[str]) -> ViewerTrustLevel:
+    """The caller may ask for a lower level than the token grants,
+    never a higher one. Unknown requested values are ignored."""
+    if not requested:
+        return granted
+    try:
+        req = ViewerTrustLevel(requested)
+    except ValueError:
+        return ViewerTrustLevel.ANONYMOUS
+    return req if _TRUST_ORDER.index(req) < _TRUST_ORDER.index(granted) else granted
+
+
+def _bearer(authorization: Optional[str]) -> str:
+    if not authorization:
+        raise HTTPException(status_code=401, detail="missing_authorization_header")
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        raise HTTPException(status_code=401, detail="invalid_authorization_header")
+    return token
+
+
+def _token_error(kind: str, reason: str) -> HTTPException:
+    status = 403 if reason in ("dataset_mismatch", "dataset_not_licensed") else 401
+    return HTTPException(status_code=status, detail=f"{kind}_token_{reason}")
+
+
+class _LocalMedia:
+    """Resolve an image_url to a file in the publisher's media store.
+
+    Accepts an absolute or relative URL whose path is
+    ``/media/<sha256>.<ext>``; the host part is ignored because the
+    bytes come from disk, never from the network. Anything else is
+    rejected with 400.
+    """
+
+    def __init__(self, store_path: str) -> None:
+        self._base = Path(store_path).resolve()
+
+    def read(self, image_url: str) -> tuple[Optional[bytes], Optional[str]]:
+        """Return (bytes, content_type). (None, None) when the URL is
+        well-formed but the file is missing."""
+        try:
+            path = urlsplit(image_url).path
+        except ValueError:
+            path = ""
+        m = _MEDIA_PATH_RE.match(path)
+        if not m or m.group(2) not in _IMAGE_CONTENT_TYPES:
+            raise HTTPException(status_code=400, detail="image_url_not_local_media")
+        name = m.group(1) + m.group(2)
+        file = self._base / name
+        if not file.is_file():
+            return None, None
+        return file.read_bytes(), _IMAGE_CONTENT_TYPES[m.group(2)]
 
 
 class _RenderRequest(BaseModel):
@@ -89,8 +193,15 @@ class _RenderUrlRequest(BaseModel):
     /viewer: instead of supplying an SIR, ask the publisher to fetch
     the URL, analyze it, and render in one call."""
 
-    trust_level: Optional[str] = None
+    dataset_id: str
     image_url: str
+    trust_level: Optional[str] = Field(
+        default=None,
+        description=(
+            "Optional. Can only lower the level derived from the "
+            "ViewerToken, never raise it."
+        ),
+    )
     source_device_id: Optional[str] = None
 
 
@@ -108,7 +219,6 @@ def _serialize_rendered(out) -> dict[str, Any]:
         "audit_required": out.audit_required,
     }
     if out.image_bytes is not None:
-        import base64
         body["image_b64"] = base64.b64encode(out.image_bytes).decode("ascii")
         body["image_content_type"] = out.image_content_type
     return body
@@ -119,9 +229,12 @@ def build_router(
     analyzer: SemanticAnalyzer,
     policy_engine: TrustPolicyEngine,
     renderer: TrustAwareRenderer,
+    ssi_state: SSIStateStore,
+    media_store_path: str,
     audit_repo: Optional[SQLiteAuditRepository] = None,
 ) -> APIRouter:
     router = APIRouter()
+    media = _LocalMedia(media_store_path)
 
     def _maybe_audit(
         *,
@@ -203,39 +316,46 @@ def build_router(
         return sir.model_dump(mode="json")
 
     @router.post("/semantic/render_url")
-    def render_url(req: _RenderUrlRequest) -> dict[str, Any]:
-        """One-shot helper: fetch ``image_url``, analyze, render. Used
-        by /viewer when it has a row's image_url and a trust level
+    def render_url(
+        req: _RenderUrlRequest,
+        authorization: Optional[str] = Header(default=None),
+    ) -> dict[str, Any]:
+        """One-shot helper: read ``image_url`` from the media store,
+        analyze, render. Used by /viewer when it has a row's image_url
         and just wants the trust-aware payload back. Saves the client
         a round trip vs calling /semantic/analyze + /semantic/render
-        sequentially. Failures fall through to text-only output --
-        the caller never gets raw frame bytes back."""
+        sequentially. A missing file or analyzer failure falls through
+        to text-only output -- the caller never gets raw frame bytes
+        back.
+
+        The trust level comes from the ViewerToken, not from the body,
+        so a caller cannot ask for a higher tier than it bought."""
+        token = _bearer(authorization)
+        vt, reason = ssi_state.check_viewer_token(token, dataset_id=req.dataset_id)
+        if vt is None:
+            raise _token_error("viewer", reason)
+        trust = _lower_trust(trust_from_allowed_views(vt.allowed_views), req.trust_level)
+
         if not req.image_url:
             raise HTTPException(status_code=400, detail="image_url_required")
-        # Fetch source bytes. Same publisher-internal-only assumption
-        # as /semantic/render: we don't follow arbitrary external URLs.
-        try:
-            with httpx.Client(timeout=10.0) as client:
-                r = client.get(req.image_url)
-                r.raise_for_status()
-            image_bytes = r.content
-            image_content_type = r.headers.get("content-type")
-        except httpx.HTTPError as exc:
-            logger.warning("/semantic/render_url fetch %s: %s", req.image_url, exc)
-            # Fall through with empty bytes so the renderer demotes to
-            # text using an empty SIR; receiver sees "analysis unavailable".
+        image_bytes, image_content_type = media.read(req.image_url)
+        if image_bytes is None:
+            logger.warning("/semantic/render_url: media not found: %s", req.image_url)
+            # Render with an empty SIR so the receiver sees "analysis
+            # unavailable" in text form.
             sir = SemanticIntermediateRepresentation.empty(
                 frame_id="fetch-failed",
                 source_device_id="render-url",
                 analyzer_version=getattr(analyzer, "name", "unknown"),
             )
-            policy = policy_engine.evaluate_safe(viewer_trust=req.trust_level, sir=sir)
+            policy = policy_engine.evaluate_safe(viewer_trust=trust, sir=sir)
             out = renderer.render(sir=sir, policy=policy)
             _maybe_audit(
                 action="semantic/render_url",
                 out=out,
                 sir=sir,
                 image_url=req.image_url,
+                dataset_id=req.dataset_id,
             )
             return _serialize_rendered(out)
 
@@ -254,7 +374,7 @@ def build_router(
                 analyzer_version=getattr(analyzer, "name", "unknown"),
             )
 
-        policy = policy_engine.evaluate_safe(viewer_trust=req.trust_level, sir=sir)
+        policy = policy_engine.evaluate_safe(viewer_trust=trust, sir=sir)
         out = renderer.render(
             sir=sir,
             policy=policy,
@@ -266,15 +386,25 @@ def build_router(
             out=out,
             sir=sir,
             image_url=req.image_url,
+            dataset_id=req.dataset_id,
         )
         return _serialize_rendered(out)
 
     @router.post("/semantic/render")
-    def render(req: _RenderRequest) -> dict[str, Any]:
+    def render(
+        req: _RenderRequest,
+        authorization: Optional[str] = Header(default=None),
+    ) -> dict[str, Any]:
         """Apply the trust-aware policy + renderer to a SIR + optional
         source frame. Returns text/event/optional-base64 image. Image
         bytes are only attached when the policy permits an image kind
-        AND the source bytes successfully fetched."""
+        AND the source file exists in the media store.
+
+        Requires a SellerToken: this is the provider's preview of its
+        own upload, so any trust level (up to owner) may be asked for."""
+        st, reason = ssi_state.check_seller_token(_bearer(authorization))
+        if st is None:
+            raise _token_error("seller", reason)
         try:
             sir = SemanticIntermediateRepresentation.model_validate(req.sir or {})
         except Exception as exc:  # noqa: BLE001
@@ -282,21 +412,15 @@ def build_router(
                 status_code=400, detail=f"invalid_sir: {type(exc).__name__}: {exc}"
             )
 
-        # Optionally fetch the source bytes. Fetch failures are
-        # treated as "no image available" -- the renderer demotes to
-        # text. The fetcher hits *only* the publisher's own /media
-        # path; we don't follow arbitrary external URLs here.
+        # Optionally read the source bytes from the media store. A
+        # missing file is treated as "no image available" -- the
+        # renderer demotes to text.
         image_bytes: Optional[bytes] = None
         image_content_type: Optional[str] = None
         if req.image_url:
-            try:
-                with httpx.Client(timeout=10.0) as client:
-                    r = client.get(req.image_url)
-                    r.raise_for_status()
-                image_bytes = r.content
-                image_content_type = r.headers.get("content-type")
-            except httpx.HTTPError as exc:
-                logger.warning("/semantic/render failed to fetch %s: %s", req.image_url, exc)
+            image_bytes, image_content_type = media.read(req.image_url)
+            if image_bytes is None:
+                logger.warning("/semantic/render: media not found: %s", req.image_url)
 
         policy = policy_engine.evaluate_safe(viewer_trust=req.trust_level, sir=sir)
         out = renderer.render(
