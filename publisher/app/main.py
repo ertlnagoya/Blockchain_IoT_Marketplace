@@ -191,6 +191,8 @@ app.include_router(
         analyzer=_semantic_analyzer,
         policy_engine=_trust_policy_engine,
         renderer=_trust_aware_renderer,
+        ssi_state=ssi_state,
+        media_store_path=settings.media_store_path,
         audit_repo=audit_repo,
     )
 )

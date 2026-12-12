@@ -307,7 +307,9 @@ _VIEWER_HTML = r"""<!DOCTYPE html>
       // raw image_url when present (HIGH viewers); fall back to
       // image_url_redacted (MEDIUM/Tier-2 VLM); otherwise text-only.
       const sourceUrl = row.image_url || row.image_url_redacted || null;
-      const reqBody = { trust_level: trustLevel };
+      // The server derives the trust level from the ViewerToken; the
+      // trust_level sent here can only lower it.
+      const reqBody = { dataset_id: DS, trust_level: trustLevel };
       if (sourceUrl) reqBody.image_url = sourceUrl;
 
       // No image at all (Tier 1 / event-only): skip the network call
@@ -324,7 +326,10 @@ _VIEWER_HTML = r"""<!DOCTYPE html>
       } else {
         const r = await fetch(`${ORIGIN}/semantic/render_url`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${VT}`,
+          },
           body: JSON.stringify(reqBody),
         });
         if (!r.ok) throw new Error(`HTTP ${r.status}: ${(await r.text()).slice(0,200)}`);

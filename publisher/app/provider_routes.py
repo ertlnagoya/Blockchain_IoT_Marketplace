@@ -782,7 +782,10 @@ _PROVIDER_HTML = r"""<!DOCTYPE html>
       }
       const r = await fetch(`${ORIGIN}/semantic/render`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${PT}`,
+        },
         body: JSON.stringify(body),
       });
       if (!r.ok) {

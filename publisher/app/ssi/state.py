@@ -403,6 +403,27 @@ class SSIStateStore:
             vt.read_count += 1
             return vt, "ok"
 
+    def check_viewer_token(
+        self,
+        token: str,
+        *,
+        dataset_id: str,
+    ) -> tuple[ViewerToken | None, str]:
+        """Same checks as ``use_viewer_token`` without bumping
+        ``read_count``. For routes that act on rows the holder already
+        read through /platform/data (e.g. /semantic/render_url), so one
+        page view is not counted once per image.
+        """
+        with self._lock:
+            vt = self._viewer_tokens.get(token)
+            if not vt:
+                return None, "unknown"
+            if time.time() > vt.expires_at:
+                return None, "expired"
+            if vt.dataset_id != dataset_id:
+                return None, "dataset_mismatch"
+            return vt, "ok"
+
     def get_viewer_token(self, token: str) -> ViewerToken | None:
         with self._lock:
             return self._viewer_tokens.get(token)
@@ -564,6 +585,17 @@ class SSIStateStore:
             if dataset_id not in st.licensed_datasets:
                 return None, "dataset_not_licensed"
             st.register_count += 1
+            return st, "ok"
+
+    def check_seller_token(self, token: str) -> tuple[SellerToken | None, str]:
+        """Return (token, reason) for a live SellerToken without bumping
+        ``register_count``. Reasons: ok, unknown, expired."""
+        with self._lock:
+            st = self._seller_tokens.get(token)
+            if not st:
+                return None, "unknown"
+            if time.time() > st.expires_at:
+                return None, "expired"
             return st, "ok"
 
     def get_seller_token(self, token: str) -> SellerToken | None:
